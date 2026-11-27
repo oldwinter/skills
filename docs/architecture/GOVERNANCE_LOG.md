@@ -1,0 +1,33 @@
+# Architectural Governance Progress & Task Pool
+
+Branch: `oldwinter/refactor-architectural-entropy-reduction` (base: `e9a19f5`)
+
+## Baseline Metrics (`e9a19f5`)
+
+- Published skills: **21** (12 model-invoked, 9 user-invoked)
+- Script-bearing skills: **9** (`skills-doctor`, `agent-autoresearch`, `ci-speed`, `longform-fiction`, `loop-kit`, `loop-triage-github`, `deck-style-gallery`, `obsidian-skills/canvas-atlas`, `obsidian-skills/to-note`)
+- Script-bearing skills with unit tests: **7 / 9** (`deck-style-gallery` and `obsidian-skills/to-note` untested)
+- `just doctor`: `5 pass, 0 warn, 0 fail, 2 skip`
+- `just check`: PASS (bash fixture scripts + 2 Python checkers)
+- `just test-skills`: **175 tests** across 7 hardcoded suites (total ~135s on baseline run; `agent-autoresearch` alone 111.8s)
+- Automated gate gaps: README section alignment unchecked, non-`SKILL.md` links unchecked, YAML/frontmatter edge cases unchecked, `scripts/ -> tests/` coverage unchecked, `justfile` test suite list manually maintained.
+
+## Prioritized Governance Task Pool
+
+| Wave | Scope | Status | Commit | Notes |
+| --- | --- | --- | --- | --- |
+| **Wave 0** | Architecture map, ADRs, Pending Product Decisions, Governance Log (`docs/architecture/`) | `in_progress` | — | Establish authoritative baseline & decision log |
+| **Wave 1** | Repo governance SSOT (`scripts/skill_repo.py`), hardened `check-readme-map`/`check-skill-contracts`/`doctor`, dynamic `run-skill-tests`, pure-Python `scripts/test-*`, `justfile`, CI SHA pinning, `obsidian-skills/AGENTS.md`, `.claude/skills/verify/` fixes | `pending` | — | Closes all repo-level enforceability holes |
+| **Wave 2** | `canvas-atlas`, `to-note`, `deck-style-gallery`, `longform-fiction` refactors + new test suites (`to-note`, `deck-style-gallery`) + enable `scripts/ -> tests/` gate | `pending` | — | Brings script-bearing skill test coverage from 7/9 to 9/9 (100%) |
+| **Wave 3** | `skills-doctor` (`ProbeConfig`, probe SSOT, boundary validation, Windows/probe fixes) & `ci-speed` (pagination, runner seam, UTF-8/errors, trace fixes, mocked tests) | `pending` | — | Eliminates silent truncation, Windows crashes, and coupling |
+| **Wave 4** | `loop-kit` (`lockfile.py` BOM & lock races, `desk.py` approval bypass & renderer & batch atomicity, `loopkit.py` bugs/dead code), `loop-triage-github` (`watch-prs.py` UTF-8, `trustedLogins`, multi-context dedupe, atomic writes), `loop-*` doc/template SSOT fixes | `pending` | — | Closes critical safety/race bugs & cross-doc contradictions |
+| **Wave 5** | `agent-autoresearch` modularization (`scripts/autoresearch_lib/`), critical `norm_path` bypass & `--fresh`/`wait`/Windows/`undo`/`recheck` fixes, fast comprehensive tests | `pending` | — | Breaks 1,927L monolith into deep modules & cuts test latency |
+| **Wave 6** | All-skills metadata & description normalization (`AGENTS.md:31`), cross-doc SSOT cleanup (`AGENTS.md`, `README.md`, `orch-claude-pi-codex`, `vault-moc`, `windows-leftover-cleanup`, `deck-style-gallery`, `longform-fiction`, `skills-doctor`, `verify/frontmatter-silent-skip.md`) | `pending` | — | Achieves 21/21 invocation & description contract alignment |
+| **Wave 7** | Independent adversarial review of full diff, real consumer-path `npx skills add` end-to-end verification (`.claude/skills/verify/`), final log & cleanup | `pending` | — | Proves real installability & zero regressions |
+
+## Decision & Verification Log
+
+| Date (UTC) | Wave | Action / Decision | Evidence | Result |
+| --- | --- | --- | --- | --- |
+| 2026-11-27 | Baseline | Audited all 205 files (4 parallel audits + direct source reads) and ran `just doctor` + `just check-all`. | `e9a19f5`, 175 tests | Baseline green; full inventory captured |
+| 2026-11-27 | Wave 0 | Created `ARCHITECTURE.md`, `DECISIONS.md`, and `GOVERNANCE_LOG.md` under `docs/architecture/`. | `docs/architecture/` | Pending verification & commit |
