@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Loop triage: GitHub
 
-One tick of the GitHub maintenance loop for the repository named in `.loop/config.json`. A tick starts by sending what the maintainer already approved, handles what changed since the last tick, drafts every outbound action, and then stops; the scheduler starts the next tick. How to schedule one — a harness loop, a background job, cron, systemd, Task Scheduler — is in `<kit-dir>/references/harnesses.md`.
+One tick of the GitHub maintenance loop for the repository named in `.loop/config.json`. A tick starts by sending what the maintainer already approved, handles what changed since the last tick, drafts every outbound action, and then stops; the scheduler starts the next tick. How to schedule one — a harness loop, a background job, cron, systemd, Task Scheduler — is in [harnesses.md](../loop-kit/references/harnesses.md).
 
 Read [the send protocol](../loop-kit/references/send-protocol.md) before the first send of a tick: it is the canonical wording for the human gate, claiming, stale drafts and the card lifecycle. This file adds only what is specific to GitHub. The hard-won `gh` and REST recipes are in [gh-recipes.md](references/gh-recipes.md); the between-ticks event watcher is [watch-prs.py](scripts/watch-prs.py).
 
@@ -81,8 +81,8 @@ The watcher only sees GitHub; an approval on the desk is noticed by a second, li
 Only threads created in the last `windowDays` days are the loop's. Older ones are the maintainer's backlog, often large feature requests: leave them alone even when they get a new comment.
 
 ```bash
-CREATED=$(python3 -c "import datetime as d;print((d.datetime.now(d.datetime.timezone.utc)-d.timedelta(days=3)).strftime('%Y-%m-%d'))")
-SINCE=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['since'][:10])" "$STATE/github.json")
+CREATED=$(python3 -c "import datetime as d;print((d.datetime.now(d.timezone.utc)-d.timedelta(days=3)).strftime('%Y-%m-%d'))")
+SINCE=$(python3 -c "import json,sys;s=json.load(open(sys.argv[1],encoding='utf-8-sig')).get('since');print(s[:10] if s else sys.argv[2])" "$STATE/github.json" "$CREATED")
 gh search issues --repo "$REPO" --include-prs --created ">=$CREATED" --updated ">=$SINCE" --limit 100 \
   --json number,title,isPullRequest,state,author,createdAt,updatedAt,url
 ```

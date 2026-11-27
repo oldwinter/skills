@@ -1,6 +1,6 @@
 ## Maintenance loops
 
-Four agent loops run against this repository. One tick does a slice of work and
+Three agent loops run against this repository. One tick does a slice of work and
 stops; a scheduler starts the next tick. Nothing they do reaches the network
 without a card approved on the Reply Desk by a human.
 

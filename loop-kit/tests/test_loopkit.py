@@ -553,12 +553,13 @@ class UnitTests(unittest.TestCase):
     def test_parse_remote_forms(self) -> None:
         for url in (
             "https://github.com/owner/myapp.git",
+            "https://github.com/owner/myapp.git/",
             "https://github.com/owner/myapp",
             "git@github.com:owner/myapp.git",
             "ssh://git@github.com/owner/myapp.git",
         ):
             self.assertEqual(loopkit.parse_remote(url), "owner/myapp", url)
-        for url in ("", "not a url", "https://github.com/owner"):
+        for url in ("", "not a url", "https://github.com/owner", "D:/repos/myapp", "C:\\repos\\myapp"):
             self.assertIsNone(loopkit.parse_remote(url), url)
 
     def test_cron_for_interval(self) -> None:
@@ -567,7 +568,54 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(loopkit.cron_for_interval("60m"), "0 */1 * * *")
         self.assertEqual(loopkit.cron_for_interval("2h"), "0 */2 * * *")
         self.assertEqual(loopkit.cron_for_interval("24h"), "0 3 * * *")
+        self.assertEqual(loopkit.cron_for_interval("2d"), "0 3 */2 * *")
+        self.assertIn("unknown interval", loopkit.cron_for_interval("0m"))
+        self.assertIn("unknown interval", loopkit.cron_for_interval("0h"))
+        self.assertIn("non-cron interval", loopkit.cron_for_interval("90m"))
         self.assertIn("unknown interval", loopkit.cron_for_interval("sometimes"))
+
+    def test_fresh_empty_lock_is_treated_as_held_not_unlinked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            path = lockfile.lock_path(state, "race")
+            path.write_text("", encoding="utf-8")
+            result = lockfile.acquire(state, "race", stale_seconds=60)
+            self.assertFalse(result["ok"])
+            self.assertTrue(path.exists())
+
+    def test_doctor_rejects_state_dir_inside_repo_and_lock_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / "app"
+            repo.mkdir()
+            inside_state = repo / ".state"
+            suite = root / "suite"
+            make_sibling_skills(suite)
+            real_gh = loopkit.run_gh
+            loopkit.run_gh = fake_gh()
+            try:
+                run_loopkit(
+                    "--repo-root", str(repo), "init",
+                    "--repo", "owner/app",
+                    "--state-dir", str(inside_state),
+                    "--suite-root", str(suite),
+                )
+                code, out, _ = run_loopkit("--repo-root", str(repo), "doctor", "--suite-root", str(suite))
+                self.assertEqual(code, 1)
+                self.assertIn("must live outside", out)
+
+                code, out, _ = run_loopkit(
+                    "--repo-root", str(repo), "lock", "acquire", "--name", "triage-github", "--json"
+                )
+                self.assertEqual(code, 0)
+                self.assertTrue(json.loads(out)["ok"])
+                code, out, _ = run_loopkit(
+                    "--repo-root", str(repo), "lock", "release", "--name", "triage-github", "--json"
+                )
+                self.assertEqual(code, 0)
+                self.assertTrue(json.loads(out)["ok"])
+            finally:
+                loopkit.run_gh = real_gh
 
     def test_scheduler_lines_skip_disabled_loops(self) -> None:
         config = {"loops": {"triage-github": {"interval": "30m", "enabled": True}, "watch-social": {"interval": "60m", "enabled": False}}}

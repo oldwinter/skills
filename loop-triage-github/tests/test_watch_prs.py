@@ -21,9 +21,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "scripts" / "watch-prs.py"
 
-# Loading the script by path must not leave a __pycache__ inside the skill.
-sys.dont_write_bytecode = True
-
 spec = importlib.util.spec_from_file_location("watch_prs", SCRIPT)
 assert spec is not None and spec.loader is not None
 watch_prs = importlib.util.module_from_spec(spec)
@@ -516,6 +513,71 @@ class WatchPrsTest(unittest.TestCase):
 
     def test_module_import_does_not_need_gh(self) -> None:
         self.assertIs(watch_prs.RUNNER, watch_prs.default_runner)
+
+    def test_multiple_status_contexts_do_not_collide(self) -> None:
+        self.watch()
+        self.install(self.base_routes())
+        self.run_once(["--status-context", "BotA", "--status-context", "BotB"])
+        self.install(
+            self.base_routes(
+                **{
+                    f"repos/acme/app/commits/{HEAD}/status": {
+                        "statuses": [
+                            {"context": "BotA", "state": "success", "description": "A done"},
+                            {"context": "BotB", "state": "success", "description": "B done"},
+                        ]
+                    }
+                }
+            )
+        )
+        _, lines = self.run_once(["--status-context", "BotA", "--status-context", "BotB"])
+        self.assertEqual(len(lines), 2)
+        self.assertIn("A done", lines[0])
+        self.assertIn("B done", lines[1])
+
+    def test_trusted_logins_read_from_loop_config(self) -> None:
+        project = Path(self.tmp.name) / "cfgproj"
+        (project / ".loop").mkdir(parents=True)
+        (project / ".loop" / "config.json").write_text(
+            json.dumps({"stateDir": str(self.state), "trustedLogins": ["maintainer-a", "reviewbot[bot]"]}),
+            encoding="utf-8",
+        )
+        prev = os.environ.pop("WATCH_TRUSTED_LOGINS", None)
+        try:
+            self.assertEqual(
+                watch_prs.resolve_trusted_logins(None, project),
+                ("maintainer-a", "reviewbot[bot]"),
+            )
+        finally:
+            if prev is not None:
+                os.environ["WATCH_TRUSTED_LOGINS"] = prev
+
+    def test_malformed_watch_entries_report_watch_error_without_calling_gh(self) -> None:
+        (self.state / "watch.json").write_text(json.dumps([123, {"repo": None, "number": 1}]), encoding="utf-8")
+        fake = self.install(self.base_routes())
+        code, lines = self.run_once()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(all(line.startswith("WATCH_ERROR") for line in lines))
+        self.assertEqual(fake.paths(), [])
+
+    def test_default_runner_uses_utf8_and_wraps_oserror_as_gh_error(self) -> None:
+        from unittest import mock
+
+        captured: dict = {}
+
+        def fake_run(argv, **kwargs):
+            captured.update(kwargs)
+            return Result(0, "ok")
+
+        with mock.patch.object(watch_prs.subprocess, "run", fake_run):
+            watch_prs.default_runner(["api", "user"])
+        self.assertEqual(captured.get("encoding"), "utf-8")
+        self.assertEqual(captured.get("errors"), "replace")
+
+        with mock.patch.object(watch_prs.subprocess, "run", side_effect=FileNotFoundError("gh")):
+            with self.assertRaises(watch_prs.GhError):
+                watch_prs.default_runner(["api", "user"])
 
 
 if __name__ == "__main__":

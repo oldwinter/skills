@@ -70,23 +70,16 @@ the resolved file.
 | `verifyDoc` | Pointer to how this project verifies a change, or `null`. |
 | `worktreeCmd` | Template over `{project}`, `{branch}`, `{slug}`, or `null`. |
 | `checks` | Commands a tick must run before it drafts a PR. Empty means ask. |
-| `trustedLogins` | Bot logins a tick may treat as trusted reviewers. |
-| `windowDays` | The shared lookback knob, in days, for both tick loops that look back. |
+| `trustedLogins` | Logins (bots or maintainers) a tick may treat as trusted reviewers. |
+| `windowDays` | The shared lookback knob, in days, for every tick loop's initial/backfill window. |
 | `desk` | `{"kind": "files"}` for the portable desk. |
 | `loops` | Per-loop `interval` and `enabled`, plus loop-specific keys. |
 
-`windowDays` is one number read by two skills, so they cannot drift:
+`windowDays` is one shared lookback number read by all three tick skills, so they cannot drift (see [references/desk.md](references/desk.md) for the canonical per-loop config table):
 
-- `loop-triage-github` uses it as the recent-issue window: only threads created
-  within the last `windowDays` days are the loop's to triage.
-- `loop-nightly-review` uses it as the seed range when it backfills a fresh
-  `LESSONS.md` (one still carrying
-  `<!-- reviewed-through: 0000000 (never reviewed) -->`), and as the cap on how
-  far back a backfill may reach.
-
-Both meanings are the same intent: how far back this project considers a thread
-or a commit to be current. A tick with no cursor yet falls back to `windowDays`
-rather than to "everything".
+- `loop-triage-github`: recent-issue window (only threads created in the last `windowDays` days).
+- `loop-watch-social`: first-tick fallback window when `social.json` has no cursor yet.
+- `loop-nightly-review`: seed range for a fresh `LESSONS.md` (`<!-- reviewed-through: 0000000 (never reviewed) -->`) and per-tick backfill cap.
 
 ## One tick
 
@@ -125,7 +118,7 @@ operation; `2` is a usage or config error. The full surface is in
 ## Templates the kit installs
 
 - [templates/LESSONS.md](templates/LESSONS.md) is the lessons file the nightly
-  review maintains: one rule per lesson, then the evidence, with a `Seen Nx`
+  review maintains: one rule per lesson, then the evidence, with a `Seen N×`
   count of distinct days.
 - [templates/acceptance.md](templates/acceptance.md) is the acceptance-rules
   file, including the table lessons are promoted into after three days.
@@ -135,7 +128,7 @@ operation; `2` is a usage or config error. The full surface is in
 ## Scheduling a tick
 
 [references/harnesses.md](references/harnesses.md) gives the scheduler lines for
-Claude Code, this harness, cron, systemd and Windows Task Scheduler, plus the
+Claude Code, DSH, cron, systemd and Windows Task Scheduler, plus the
 five-minute send check and how to re-arm the event watcher.
 
 ## Scripts

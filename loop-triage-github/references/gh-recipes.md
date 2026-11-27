@@ -26,7 +26,7 @@ on macOS and in PowerShell. Compute the window in Python, which is present where
 loop runs:
 
 ```bash
-python3 -c "import datetime as d;print((d.datetime.now(d.datetime.timezone.utc)-d.timedelta(days=3)).strftime('%Y-%m-%d'))"
+python3 -c "import datetime as d;print((d.datetime.now(d.timezone.utc)-d.timedelta(days=3)).strftime('%Y-%m-%d'))"
 ```
 
 ## Reading a thread
@@ -88,10 +88,10 @@ gh api graphql -f query='
 A finding is answered only when its author is in `trustedLogins` or is the owner. Anyone
 else's comment is listed in the report and not read further.
 
-**Failed logs.** A check run's `id` is a workflow run id for Actions:
+**Failed logs.** A check run's `id` is a job id (pass `--job` to `gh run view`):
 
 ```bash
-gh run view RUN_ID --repo R --log-failed
+gh run view --job JOB_ID --repo R --log-failed
 ```
 
 **Commit authors on a PR** (the trust check that stops work on a foreign commit):
@@ -129,8 +129,9 @@ gh api -X PUT repos/R/pulls/N/merge -f merge_method=squash -f sha=S
 ```
 
 The API form is what a `then: "merge"` card uses, because it pins `sha` in the same call
-that merges. GitHub returns `405` when the sha is no longer the head: that is the check
-working, not a bug — mark the card stale and rewrite it for the new head.
+that merges. GitHub returns `409` (Conflict) when `sha` is no longer the head (`405` means
+the PR is not mergeable): that is the check working, not a bug — mark the card stale and
+rewrite it for the new head.
 
 ## Failure reading
 

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Exclusive tick locks and atomic JSON writes for the loop suite.
 
-Standard library only, Windows and POSIX. A lock is a file created with
-``O_CREAT | O_EXCL`` in the state directory, so two ticks racing for the same
-loop cannot both win. Locks are advisory and age-based: a lock older than the
-caller's stale threshold is reported and taken over, because a crashed tick
-never releases its own.
+Standard library only, Windows and POSIX. A lock is created atomically from a
+fully-written sibling temp file (via hard link, falling back to O_CREAT|O_EXCL),
+so racing ticks never observe an empty or half-written lock file. Stale lock
+takeover renames the stale file to a unique tombstone first so two racers cannot
+unlink each other's newly created lock.
 """
 
 from __future__ import annotations
@@ -14,11 +14,14 @@ import json
 import os
 import socket
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 LOCK_SUFFIX = ".lock"
 DEFAULT_STALE_SECONDS = 7200
+# Grace window for an unreadable lock file (e.g. a fallback writer mid-flush).
+EMPTY_LOCK_GRACE_SECONDS = 5.0
 
 
 def utc_now() -> datetime:
@@ -52,8 +55,9 @@ def age_seconds(acquired_at: str, now: datetime | None = None) -> float | None:
 
 
 def read_json(path: Path, default: object = None) -> object:
+    """Read a JSON file using utf-8-sig so Windows BOM files still parse."""
     try:
-        with path.open(encoding="utf-8") as handle:
+        with path.open(encoding="utf-8-sig") as handle:
             return json.load(handle)
     except FileNotFoundError:
         return default
@@ -124,13 +128,28 @@ def lock_state(state_dir: Path, name: str, stale_seconds: int = DEFAULT_STALE_SE
     path = lock_path(state_dir, name)
     payload = read_json(path)
     if not isinstance(payload, dict):
+        # If the lock file exists but is unreadable/empty, guard very fresh files
+        # so a racing process never unlinks a lock mid-write.
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            return {
+                "name": name,
+                "path": str(path),
+                "held": False,
+                "stale": False,
+                "payload": None,
+                "ageSeconds": None,
+            }
+        file_age = max(0.0, time.time() - mtime)
+        stale = file_age > max(EMPTY_LOCK_GRACE_SECONDS, float(stale_seconds))
         return {
             "name": name,
             "path": str(path),
-            "held": False,
-            "stale": False,
+            "held": True,
+            "stale": stale,
             "payload": None,
-            "ageSeconds": None,
+            "ageSeconds": file_age,
         }
     age = age_seconds(str(payload.get("acquiredAt", "")))
     stale = age is not None and age > stale_seconds
@@ -142,6 +161,33 @@ def lock_state(state_dir: Path, name: str, stale_seconds: int = DEFAULT_STALE_SE
         "payload": payload,
         "ageSeconds": age,
     }
+
+
+def _create_lock_atomically(path: Path, payload: dict) -> None:
+    """Create ``path`` containing complete JSON, raising FileExistsError if present."""
+    encoded = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(tmp_name, path)
+            return
+        except FileExistsError:
+            raise
+        except OSError:
+            # Filesystem without hard links: fall back to O_CREAT|O_EXCL single write.
+            lock_fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            with os.fdopen(lock_fd, "wb") as lock_handle:
+                lock_handle.write(encoded)
+                lock_handle.flush()
+    finally:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
 
 
 def acquire(state_dir: Path, name: str, stale_seconds: int = DEFAULT_STALE_SECONDS) -> dict:
@@ -156,23 +202,38 @@ def acquire(state_dir: Path, name: str, stale_seconds: int = DEFAULT_STALE_SECON
         "acquiredAt": iso(utc_now()),
     }
     try:
-        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        _create_lock_atomically(path, payload)
+        return {"ok": True, "path": str(path), "tookOver": False, "payload": payload}
     except FileExistsError:
         current = lock_state(state_dir, name, stale_seconds)
         if current["held"] and not current["stale"]:
             return {"ok": False, "path": str(path), "reason": "held", "current": current}
         took_over = current["payload"] or {}
+        # Rename the stale file to a unique tombstone so two racers cannot both
+        # delete each other's fresh lock.
+        tombstone = state_dir / f"{path.name}.stale.{os.getpid()}.{time.time_ns()}"
         try:
-            path.unlink()
-        except OSError as error:
-            return {"ok": False, "path": str(path), "reason": f"unlink failed: {error}", "current": current}
+            os.rename(path, tombstone)
+        except OSError:
+            return {
+                "ok": False,
+                "path": str(path),
+                "reason": "held",
+                "current": lock_state(state_dir, name, stale_seconds),
+            }
         try:
-            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            tombstone.unlink()
+        except OSError:
+            pass
+        try:
+            _create_lock_atomically(path, payload)
         except FileExistsError:
-            return {"ok": False, "path": str(path), "reason": "held", "current": lock_state(state_dir, name, stale_seconds)}
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2, sort_keys=True)
-            handle.write("\n")
+            return {
+                "ok": False,
+                "path": str(path),
+                "reason": "held",
+                "current": lock_state(state_dir, name, stale_seconds),
+            }
         return {
             "ok": True,
             "path": str(path),
@@ -181,10 +242,6 @@ def acquire(state_dir: Path, name: str, stale_seconds: int = DEFAULT_STALE_SECON
             "previousAgeSeconds": current["ageSeconds"],
             "payload": payload,
         }
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-    return {"ok": True, "path": str(path), "tookOver": False, "payload": payload}
 
 
 def release(state_dir: Path, name: str) -> dict:

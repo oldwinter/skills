@@ -40,9 +40,9 @@ Claude Code's `/loop` re-runs a slash command on an interval, in the session it
 was started in:
 
 ```
-/loop 30m /triage-github
-/loop 60m /watch-social
-/loop 24h /nightly-review
+/loop 30m /loop-triage-github
+/loop 60m /loop-watch-social
+/loop 24h /loop-nightly-review
 ```
 
 Each loop needs its own session; run them in parallel. The event watcher is a
@@ -57,7 +57,7 @@ When the monitor expires, or a tick finds none running, arm it again. The
 watcher's stdout lines wake the loop; treat a line as a reason to run the
 relevant steps for that pull request only.
 
-## This harness
+## DSH (agent scheduler)
 
 `schedule_create` gives a session its own reminders, and a background job runs a
 command without blocking:
@@ -65,6 +65,7 @@ command without blocking:
 ```
 schedule_create: cron "4-59/5 * * * *"  prompt "Run the desk send check: post approved cards."
 schedule_create: cron "*/30 * * * *"    prompt "Run one loop-triage-github tick."
+schedule_create: cron "0 * * * *"       prompt "Run one loop-watch-social tick."   # if watch-social is enabled
 schedule_create: cron "0 3 * * *"       prompt "Run one loop-nightly-review tick."
 ```
 
@@ -76,7 +77,7 @@ rather than skip it.
 ## cron (POSIX)
 
 ```cron
-4-59/5 * * * * cd <repo> && python3 <kit-dir>/scripts/loopkit.py lock acquire --name send-check && <agent> run <kit-dir>/references/send-protocol.md#0-send-what-was-approved
+4-59/5 * * * * cd <repo> && python3 <kit-dir>/scripts/loopkit.py lock acquire --name send-check && (trap 'python3 <kit-dir>/scripts/loopkit.py lock release --name send-check' EXIT; <agent> run "Follow <kit-dir>/references/send-protocol.md section 0 to post approved cards.")
 */30 * * * *   cd <repo> && <agent> run loop-triage-github
 0 * * * *      cd <repo> && <agent> run loop-watch-social
 0 3 * * *      cd <repo> && <agent> run loop-nightly-review
@@ -99,7 +100,7 @@ Type=oneshot
 WorkingDirectory=%h/<repo>
 ExecStart=/usr/bin/env python3 <kit-dir>/scripts/loopkit.py lock acquire --name triage-github
 ExecStart=/usr/bin/env <agent> run loop-triage-github
-ExecStartPost=/usr/bin/env python3 <kit-dir>/scripts/loopkit.py lock release --name triage-github
+ExecStopPost=/usr/bin/env python3 <kit-dir>/scripts/loopkit.py lock release --name triage-github
 ```
 
 ```ini
@@ -120,9 +121,16 @@ with `%h/<repo>/`: `<kit-dir>` already includes wherever the suite was installed
 
 ## Windows Task Scheduler
 
+Wrap the lock acquire, agent invocation, and `finally` lock release in one
+PowerShell command (use `py -3` or a full Python path if `python3` resolves to
+the Windows Store stub):
+
 ```powershell
-$action = New-ScheduledTaskAction -Execute "python3" `
-  -Argument "<kit-dir>/scripts/loopkit.py lock acquire --name triage-github" `
+$cmd = 'py -3 <kit-dir>/scripts/loopkit.py lock acquire --name triage-github; ' +
+       'if ($LASTEXITCODE -eq 0) { try { <agent> run loop-triage-github } ' +
+       'finally { py -3 <kit-dir>/scripts/loopkit.py lock release --name triage-github } }'
+$action = New-ScheduledTaskAction -Execute "pwsh" `
+  -Argument "-NoProfile -Command $cmd" `
   -WorkingDirectory "<repo>"
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) `
   -RepetitionInterval (New-TimeSpan -Minutes 30)

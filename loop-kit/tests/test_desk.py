@@ -71,7 +71,7 @@ class DeskTestCase(unittest.TestCase):
         return run_desk_stdin(text, "--state", str(self.desk), "put", "--file", "-")
 
     def read(self, card_id: str) -> dict:
-        return json.loads((self.desk / f"{card_id}.json").read_text(encoding="utf-8"))
+        return json.loads((self.desk / f"{card_id}.json").read_text(encoding="utf-8-sig"))
 
 
 class LifecycleTests(DeskTestCase):
@@ -304,13 +304,58 @@ class StaleAndDropTests(DeskTestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.read("123")["status"], "sending")
 
-    def test_stale_refuses_a_sent_card(self) -> None:
+    def test_stale_refuses_pending_dropped_and_sent_cards(self) -> None:
+        self.put(card("p"))
+        code, _, _ = self.desk_args("stale", "p", "--reason", "not approved yet")
+        self.assertEqual(code, 3)
+        self.assertEqual(self.read("p")["status"], "pending")
+
+        self.desk_args("drop", "p", "--reason", "nope")
+        code, _, _ = self.desk_args("stale", "p", "--reason", "cannot revive dropped")
+        self.assertEqual(code, 3)
+
         self.put(card("123"))
         self.desk_args("approve", "123")
         self.desk_args("claim", "123")
         self.desk_args("sent", "123", "--url", "https://example.invalid/1")
         code, _, err = self.desk_args("stale", "123", "--reason", "too late")
         self.assertEqual(code, 3)
+
+    def test_put_batch_is_atomic_on_state_refusal_and_reads_bom_cards(self) -> None:
+        self.put(card("locked"))
+        self.desk_args("approve", "locked")
+        # Rewrite approved card with a Windows UTF-8 BOM
+        locked_path = self.desk / "locked.json"
+        locked_path.write_text("\ufeff" + locked_path.read_text(encoding="utf-8"), encoding="utf-8")
+
+        # Batch puts a new card then tries to overwrite the BOM-encoded approved card
+        code, _, _ = self.put([card("new-one"), card("locked", draft="overwrite")])
+        self.assertEqual(code, 3)
+        self.assertFalse((self.desk / "new-one.json").exists())
+        self.assertEqual(self.read("locked")["status"], "approved")
+
+    def test_render_shows_verdict_label_fix_url_and_skips_zero_number(self) -> None:
+        self.put(
+            card(
+                "lessons-2026-10-14",
+                kind="pr",
+                repo="owner/myapp",
+                number=0,
+                url="https://example.invalid/pull/9",
+                verdict="reply",
+                verdictLabel="Lessons",
+                fix={"branch": "chore/lessons", "commit": "abc123", "run": ["pytest"], "notRun": ["e2e"]},
+            )
+        )
+        code, _, err = self.desk_args("render")
+        self.assertEqual(code, 0, err)
+        page = (self.desk / "index.html").read_text(encoding="utf-8")
+        self.assertIn(">Lessons<", page)
+        self.assertNotIn("owner/myapp#0", page)
+        self.assertIn("chore/lessons @ abc123", page)
+        self.assertIn("pytest", page)
+        self.assertIn("e2e", page)
+        self.assertIn('href="https://example.invalid/pull/9"', page)
 
     def test_drop_records_the_reason(self) -> None:
         self.put(card("123"))
@@ -412,20 +457,28 @@ class DeskLocationTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
+            previous = os.environ.get("LOOP_STATE")
             os.environ["LOOP_STATE"] = str(root / "envstate")
             try:
                 self.assertEqual(desk.resolve_desk(None, root), root / "envstate" / "desk")
             finally:
-                del os.environ["LOOP_STATE"]
+                if previous is None:
+                    os.environ.pop("LOOP_STATE", None)
+                else:
+                    os.environ["LOOP_STATE"] = previous
 
     def test_without_any_hint_it_is_a_usage_error(self) -> None:
         import os
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            os.environ.pop("LOOP_STATE", None)
-            with self.assertRaises(desk.UsageError):
-                desk.resolve_desk(None, root)
+            previous = os.environ.pop("LOOP_STATE", None)
+            try:
+                with self.assertRaises(desk.UsageError):
+                    desk.resolve_desk(None, root)
+            finally:
+                if previous is not None:
+                    os.environ["LOOP_STATE"] = previous
 
 
 class UnitTests(unittest.TestCase):

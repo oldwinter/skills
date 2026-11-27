@@ -53,7 +53,7 @@ one dated paragraph per window, keep the file lean, and the public-repo rule.>
 
 ## Counting `Seen`
 
-`Seen N×` counts **distinct days on which a review found the lesson** — not commits, not PRs, not occurrences, and not the days the bad code was written. The template's reminder writes the count as `Nx`; write `×`.
+`Seen N×` counts **distinct days on which a review found the lesson** — not commits, not PRs, not occurrences, and not the days the bad code was written.
 
 - Two commits on one day that show one lesson: `Seen 1× (2026-10-04)`.
 - The same lesson found again on another day: `Seen 2× (2026-10-04, 2026-10-09)`; the days list is ascending, and a day already listed does not change the count.
