@@ -13,7 +13,11 @@ from pathlib import Path
 from skills_doctor.catalog import (
     KNOWN_TOOLS, CatalogError, discover_skills, load_catalog, tool_mentions, unreviewed_catalog,
 )
-from skills_doctor.probes import Check, Probes
+from skills_doctor.probes import LIVE_FAMILIES, Check, ProbeConfig, Probes
+
+SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$")
+HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
+
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description="Inspect skill prerequisites without running skill workflows.")
@@ -24,7 +28,7 @@ def parser() -> argparse.ArgumentParser:
     select.add_argument("--skill", action="append", help="Exact repo skill name; repeatable")
     select.add_argument("--all", action="store_true", help="Inspect every skill/profile offline (default)")
     result.add_argument("--profile", help="Required for a selected skill with several execution profiles")
-    result.add_argument("--live", action="append", choices=["lark", "gitlab", "github", "aws", "kube"], default=[])
+    result.add_argument("--live", action="append", choices=list(LIVE_FAMILIES), default=[])
     result.add_argument("--gitlab-host", help="Expected host of this checkout's GitLab origin")
     result.add_argument("--github-org", help="Explicit GitHub organization slug")
     result.add_argument("--aws-profile", help="Named operator-local AWS profile")
@@ -49,11 +53,22 @@ def requirement_status(checks: list[dict]) -> str:
     return "blocked"
 
 
-def diagnose(root: Path, catalog: dict, options, probes=None, which=shutil.which, skill_dirs=None) -> dict:
-    probes = probes or Probes(root, options)
-    skill_dirs = skill_dirs or discover_skills(root, options.skills_dir)
-    all_tools = KNOWN_TOOLS | {tool for c in catalog["capabilities"].values() for tool in c["tools"]}
-    installed = {tool: bool(which(tool)) for tool in sorted(all_tools)}
+def diagnose(
+    root: Path,
+    catalog: dict,
+    options,
+    probes=None,
+    which=None,
+    skill_dirs=None,
+    *,
+    catalog_mode: str | None = None,
+) -> dict:
+    resolved_root = root.resolve()
+    which_fn = which or shutil.which
+    probes = probes or Probes(resolved_root, ProbeConfig.from_options(options))
+    skill_dirs = skill_dirs or discover_skills(resolved_root, options.skills_dir)
+    all_tools = set(KNOWN_TOOLS) | {tool for c in catalog["capabilities"].values() for tool in c["tools"]}
+    installed = {tool: bool(which_fn(tool)) for tool in sorted(all_tools)}
     cache: dict[str, dict] = {}
 
     def capability(name: str) -> dict:
@@ -76,7 +91,7 @@ def diagnose(root: Path, catalog: dict, options, probes=None, which=shutil.which
         profiles = [options.profile] if options.profile else list(spec["profiles"])
         if options.skill and len(profiles) > 1:
             raise CatalogError(f"{name} needs --profile: {', '.join(profiles)}")
-        hints = tool_mentions(root, skill_dirs[name], all_tools)
+        hints = tool_mentions(resolved_root, skill_dirs[name], all_tools)
         declared = {
             tool for reqs in spec["profiles"].values() for req in reqs
             for cap in (req if isinstance(req, list) else [req])
@@ -85,7 +100,7 @@ def diagnose(root: Path, catalog: dict, options, probes=None, which=shutil.which
         source_hash = hashlib.sha256()
         for source in spec["sources"]:
             source_hash.update(source.encode())
-            source_hash.update((root / source).read_bytes())
+            source_hash.update((resolved_root / source).read_bytes())
         for profile in profiles:
             if profile not in spec["profiles"]:
                 raise CatalogError(f"Unknown profile for {name}: {profile}")
@@ -104,8 +119,10 @@ def diagnose(root: Path, catalog: dict, options, probes=None, which=shutil.which
                 "tool_mentions": hints, "undeclared_tool_hints": candidates,
                 "tool_hint_presence": {tool: installed[tool] for tool in hints},
             })
+    mode = catalog_mode or ("curated" if getattr(options, "catalog", None) else "unreviewed-inventory")
     return {
-        "schema_version": 1, "checked_at": datetime.now(timezone.utc).isoformat(),
+        "schema_version": 1, "catalog_mode": mode,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
         "scope": "current-process tools and selected operator identities; not a colleague's readiness",
         "limitations": [
             "Tool discovery does not execute/version-check tools or validate target-runtime dependencies.",
@@ -170,8 +187,15 @@ def main(argv=None) -> int:
         argparser.error("Invalid GitHub organization slug")
     if options.aws_account and not re.fullmatch(r"\d{12}", options.aws_account):
         argparser.error("AWS account must have 12 digits")
-    if options.gitlab_host and not re.fullmatch(r"[A-Za-z0-9.-]+", options.gitlab_host):
+    if options.gitlab_host and not HOSTNAME_RE.fullmatch(options.gitlab_host):
         argparser.error("Expected GitLab host must not include credentials, paths or a port")
+    for flag_name, value in (
+        ("--aws-profile", options.aws_profile),
+        ("--kube-context", options.kube_context),
+        ("--namespace", options.namespace),
+    ):
+        if value is not None and not SAFE_TOKEN_RE.fullmatch(value):
+            argparser.error(f"Invalid {flag_name} value")
     try:
         root = options.repo_root.resolve()
         if not root.is_dir():
@@ -186,10 +210,13 @@ def main(argv=None) -> int:
         unknown = set(options.skill or []) - catalog["skills"].keys()
         if unknown:
             raise CatalogError("Unknown skills: " + ", ".join(sorted(unknown)))
-        report = diagnose(root, catalog, options, skill_dirs=skill_dirs)
-        report["catalog_mode"] = "curated" if options.catalog else "unreviewed-inventory"
+        mode = "curated" if options.catalog else "unreviewed-inventory"
+        report = diagnose(root, catalog, options, skill_dirs=skill_dirs, catalog_mode=mode)
     except CatalogError as error:
         print(f"skills-doctor: {error}", file=sys.stderr)
         return 2
-    print(json.dumps(report, ensure_ascii=False, indent=2) if options.format == "json" else markdown(report), end="\n")
+    if options.format == "json":
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(markdown(report), end="")
     return 2 if report["summary"]["blocked"] else 3 if report["summary"]["unverified"] else 0

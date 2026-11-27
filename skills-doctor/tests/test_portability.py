@@ -182,11 +182,37 @@ class DiagnosisTests(unittest.TestCase):
             ("--validate-catalog",),
             ("--timeout", "0"),
             ("--gitlab-host", "https://example.invalid"),
+            ("--gitlab-host", "-bad.example"),
+            ("--aws-profile", "--injected-flag"),
+            ("--kube-context", "-bad"),
+            ("--namespace", "ns with space"),
         ]:
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as error:
                     main(list(args))
                 self.assertEqual(error.exception.code, 2)
+
+    def test_curated_local_probe_reaches_verified_exit_zero_and_posix_hints(self):
+        self.catalog["capabilities"]["lark"]["probe"] = "local"
+        path = self.root / ".skills-doctor.json"
+        path.write_text(json.dumps(self.catalog), encoding="utf-8")
+        with patch("skills_doctor.cli.shutil.which", return_value="/fake/lark-cli"):
+            code, stdout, _ = self.invoke("--catalog", path.name, "--format", "json")
+        self.assertEqual(code, 0)
+        report = json.loads(stdout)
+        self.assertEqual(report["catalog_mode"], "curated")
+        self.assertEqual(report["summary"]["verified"], 1)
+        for locations in report["results"][0]["tool_mentions"].values():
+            for loc in locations:
+                self.assertNotIn("\\", loc)
+
+    def test_absolute_evidence_source_rejected_even_inside_repo(self):
+        abs_entry = str(self.root / ".claude/skills/example/SKILL.md")
+        self.catalog["skills"]["example"]["sources"].append(abs_entry)
+        path = self.root / ".skills-doctor.json"
+        path.write_text(json.dumps(self.catalog), encoding="utf-8")
+        with self.assertRaisesRegex(CatalogError, "relative path"):
+            load_catalog(self.root, path, discover_skills(self.root))
 
 
 class ProcessTests(unittest.TestCase):

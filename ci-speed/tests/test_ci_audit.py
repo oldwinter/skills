@@ -1,20 +1,22 @@
-"""Tests for the CI audit's timing, forge detection, and trace parsing helpers."""
+"""Tests for the CI audit's timing, forge detection, pagination, and trace parsing."""
 
 from __future__ import annotations
 
 import datetime as dt
 import io
+import json
 import re
 import sys
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import ci_audit  # noqa: E402
 
-START = dt.datetime(2026, 1, 1, 12, 0, 0, tzinfo=dt.UTC)
+START = dt.datetime(2026, 1, 1, 12, 0, 0, tzinfo=dt.timezone.utc)
 
 
 class SecondsTests(unittest.TestCase):
@@ -61,21 +63,32 @@ class SummarizeTests(unittest.TestCase):
         self.assertEqual(queued["total_max"], 40.0)
         self.assertEqual(summary["slowest_steps"][0]["step"], "Run tests")
 
-    def test_ignores_untraced_none_samples_for_setup_and_work_averages(self) -> None:
+    def test_ignores_untraced_none_samples_and_preserves_none_when_all_untraced(self) -> None:
         summary = ci_audit.summarize(
             {
                 "jobs": {
                     "lint": [
                         {"run": 1, "queue": 1.0, "total": 30.0, "setup": 10.0, "work": 20.0, "steps": []},
                         {"run": 2, "queue": 1.0, "total": 30.0, "setup": None, "work": None, "steps": []},
-                    ]
+                    ],
+                    "untraced": [
+                        {"run": 1, "queue": 2.0, "total": 50.0, "setup": None, "work": None, "steps": []},
+                    ],
                 },
                 "steps": {},
             }
         )
-        lint = summary["jobs"][0]
-        self.assertEqual(lint["setup_avg"], 10.0)
-        self.assertEqual(lint["work_avg"], 20.0)
+        by_name = {row["job"]: row for row in summary["jobs"]}
+        self.assertEqual(by_name["lint"]["setup_avg"], 10.0)
+        self.assertEqual(by_name["lint"]["work_avg"], 20.0)
+        self.assertIsNone(by_name["untraced"]["setup_avg"])
+        self.assertIsNone(by_name["untraced"]["work_avg"])
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            ci_audit.print_report(summary, "group/project", "gitlab")
+        self.assertIn("untraced", buf.getvalue())
+        self.assertIn("      -", buf.getvalue())
 
     def test_empty_input_is_empty(self) -> None:
         summary = ci_audit.summarize({"jobs": {}, "steps": {}})
@@ -96,6 +109,73 @@ class SetupPatternTests(unittest.TestCase):
         for name in ("Run tests", "Lint", "Build", "Validate"):
             with self.subTest(name=name):
                 self.assertIsNone(self.pattern.search(name.lower()))
+
+
+class CollationAndPaginationTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.pattern = re.compile(ci_audit.DEFAULT_SETUP_PATTERN, re.IGNORECASE)
+
+    def test_github_collate_paginates_beyond_100_jobs(self) -> None:
+        page1 = [
+            {
+                "name": f"shard-{i}",
+                "conclusion": "success",
+                "created_at": "2026-01-01T12:00:00Z",
+                "started_at": "2026-01-01T12:00:05Z",
+                "completed_at": "2026-01-01T12:00:25Z",
+                "steps": [
+                    {"name": "Checkout", "started_at": "2026-01-01T12:00:05Z", "completed_at": "2026-01-01T12:00:10Z"},
+                    {"name": "Test", "started_at": "2026-01-01T12:00:10Z", "completed_at": "2026-01-01T12:00:25Z"},
+                ],
+            }
+            for i in range(100)
+        ]
+        page2 = [
+            {
+                "name": "final-job",
+                "conclusion": "success",
+                "created_at": "2026-01-01T12:00:00Z",
+                "started_at": "2026-01-01T12:00:10Z",
+                "completed_at": "2026-01-01T12:00:40Z",
+                "steps": [],
+            }
+        ]
+        calls: list[list[str]] = []
+
+        def fake_gh(args: list[str]):
+            calls.append(args)
+            if args[1].endswith("&page=1"):
+                return {"jobs": page1}
+            if args[1].endswith("&page=2"):
+                return {"jobs": page2}
+            raise AssertionError(f"Unexpected call: {args}")
+
+        collated = ci_audit.collate("o/r", [{"databaseId": 42, "createdAt": "2026-01-01T12:00:00Z"}], self.pattern, gh=fake_gh)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("final-job", collated["jobs"])
+        self.assertEqual(collated["jobs"]["shard-0"][0]["setup"], 5.0)
+        self.assertEqual(collated["jobs"]["shard-0"][0]["work"], 15.0)
+
+    def test_gitlab_collate_paginates_jobs_and_handles_zero_trace_samples(self) -> None:
+        page1 = [{"id": i, "name": "build", "status": "success", "duration": 20.0, "queued_duration": 3.0} for i in range(100)]
+        page2 = [{"id": 101, "name": "deploy", "status": "success", "duration": 10.0, "queued_duration": 1.0}]
+        calls: list[str] = []
+
+        def fake_glab(path: str, *, host=None, raw: bool = False):
+            calls.append(path)
+            if path.endswith("&page=1"):
+                return page1
+            if path.endswith("&page=2"):
+                return page2
+            raise AssertionError(f"Unexpected call: {path}")
+
+        collated = ci_audit.collate_gitlab(
+            "group%2Fproj", [{"id": 7}], self.pattern, trace_samples=0, glab=fake_glab
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(collated["jobs"]["build"]), 100)
+        self.assertIn("deploy", collated["jobs"])
+        self.assertIsNone(collated["jobs"]["deploy"][0]["setup"])
 
 
 class GitLabHelpersTests(unittest.TestCase):
@@ -132,15 +212,15 @@ class GitLabHelpersTests(unittest.TestCase):
             "group%2Frepo",
         )
 
-    def test_split_gitlab_trace_with_iso_timestamps_and_setup_commands(self) -> None:
+    def test_split_gitlab_trace_with_iso_timestamps_and_build_script(self) -> None:
         trace = "\n".join(
             [
                 "2026-01-01T12:00:00Z 00O section_start:100:prepare_executor",
                 "2026-01-01T12:00:05Z 00O section_end:105:prepare_executor",
-                "2026-01-01T12:00:05Z 00O section_start:105:step_script",
+                "2026-01-01T12:00:05Z 00O section_start:105:build_script",
                 "2026-01-01T12:00:06Z 01O $ apk add --no-cache shellcheck",
                 "2026-01-01T12:00:20Z 01O $ pytest -q",
-                "2026-01-01T12:00:50Z 00O section_end:150:step_script",
+                "2026-01-01T12:00:50Z 00O section_end:150:build_script",
                 "2026-01-01T12:00:50Z 00O section_start:150:upload_artifacts",
                 "2026-01-01T12:01:00Z 00O section_end:160:upload_artifacts",
             ]
@@ -153,7 +233,7 @@ class GitLabHelpersTests(unittest.TestCase):
         )
         self.assertEqual(work_s, 30.0)
         self.assertEqual(setup_s, 30.0)
-        self.assertEqual(steps, [("prepare_executor", 5.0), ("step_script", 45.0), ("upload_artifacts", 10.0)])
+        self.assertEqual(steps, [("prepare_executor", 5.0), ("build_script", 45.0), ("upload_artifacts", 10.0)])
 
     def test_split_gitlab_trace_with_section_epochs_only(self) -> None:
         trace = "\n".join(
@@ -177,13 +257,27 @@ class GitLabHelpersTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
-    def test_rejects_non_positive_limit(self) -> None:
-        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            ci_audit.main(["--limit", "0"])
+    def test_rejects_invalid_cli_flags(self) -> None:
+        for argv in (["--limit", "0"], ["--trace-samples", "-1"], ["--setup-regex", "[unclosed"]):
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                ci_audit.main(argv)
 
-    def test_rejects_negative_trace_samples(self) -> None:
-        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            ci_audit.main(["--trace-samples", "-1"])
+    def test_gitlab_main_json_decodes_repo_name(self) -> None:
+        def fake_glab(path: str, *, host=None, raw: bool = False):
+            if "/pipelines?" in path:
+                return [{"id": 1, "status": "success"}]
+            if "/jobs?" in path:
+                return [{"id": 10, "name": "test", "status": "success", "duration": 15.0, "queued_duration": 2.0}]
+            return ""
+
+        buf = io.StringIO()
+        with patch.object(ci_audit, "run_glab_api", side_effect=fake_glab), redirect_stdout(buf):
+            code = ci_audit.main(["--forge", "gitlab", "--repo", "group/sub/proj", "--trace-samples", "0", "--json"])
+        self.assertEqual(code, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["repo"], "group/sub/proj")
+        self.assertEqual(payload["jobs"][0]["job"], "test")
+        self.assertIsNone(payload["jobs"][0]["setup_avg"])
 
 
 if __name__ == "__main__":

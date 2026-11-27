@@ -192,3 +192,41 @@ class ProbeTests(unittest.TestCase):
     def test_structured_lark_authorization_error_is_known_denial(self):
         failure = Result(1, stderr=json.dumps({"error": {"type": "authorization", "subtype": "missing_scope"}}))
         self.assertEqual(self.run_probe("lark-contact", failure)[0].status, "denied")
+        stdout_failure = Result(1, stdout=json.dumps({"error": {"type": "authentication"}}))
+        self.assertEqual(self.run_probe("lark-contact", stdout_failure)[0].status, "denied")
+
+    def test_gitlab_case_insensitive_host_and_read_probe(self):
+        from skills_doctor.probes import ProbeConfig
+        recorder = Recorder(
+            Result(0, "https://Example.Invalid/group/repo.git"),
+            response({"id": 7, "state": "active", "web_url": "https://example.invalid/u"}),
+        )
+        cfg = ProbeConfig(live=("gitlab",), gitlab_host="EXAMPLE.INVALID")
+        probe = Probes(self.root, cfg, recorder)
+        check = probe.check("gitlab-read")
+        self.assertEqual(check.status, "unverified")
+        self.assertTrue(check.identity)
+        self.assertEqual(len(recorder.calls), 2)
+
+    def test_github_reads_final_http_headers_after_redirect(self):
+        redirected = (
+            "HTTP/1.1 301 Moved Permanently\r\nLocation: https://api.github.com/user\r\n\r\n"
+            "HTTP/2.0 200 OK\r\nx-oauth-scopes: admin:org\r\n\r\n{}"
+        )
+        member = {"organization": {"login": "example"}, "state": "active", "role": "admin"}
+        check, _ = self.run_probe(
+            "github-org", response({"id": 1}), response(member), Result(0, redirected),
+            args=("--github-org", "example"),
+        )
+        self.assertEqual(check.status, "verified")
+
+    def test_kube_honors_small_timeout_and_detects_auth_denial(self):
+        args = ("--kube-context", "fixture", "--namespace", "example", "--timeout", "2")
+        check, recorder = self.run_probe("kube-read", Result(1, stderr="Error from server (Forbidden): 403"), args=args)
+        self.assertEqual(check.status, "denied")
+        self.assertIn("--request-timeout=2s", recorder.calls[0])
+
+    def test_local_and_manual_probes_need_no_live_selection(self):
+        probe = Probes(self.root, options(), Recorder())
+        self.assertEqual(probe.check("local").status, "verified")
+        self.assertEqual(probe.check("manual").status, "unverified")

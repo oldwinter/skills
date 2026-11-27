@@ -26,7 +26,7 @@ fingerprint lets repeated runs be correlated without publishing the identity.
 
 `verified` on an access check describes only its stated evidence. Additional
 runtime requirements keep the aggregate unverified. For example, Node being
-installed does not establish that the FeiLian helper can resolve `playwright-core`
+installed does not establish that a browser helper can resolve `playwright-core`
 or launch its Chromium installation.
 
 ## Probe Boundaries
