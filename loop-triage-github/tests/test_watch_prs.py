@@ -548,6 +548,12 @@ class WatchPrsTest(unittest.TestCase):
                 watch_prs.resolve_trusted_logins(None, project),
                 ("maintainer-a", "reviewbot[bot]"),
             )
+            # Explicit empty trustedLogins must opt out rather than falling back to defaults
+            (project / ".loop" / "config.json").write_text(
+                json.dumps({"stateDir": str(self.state), "trustedLogins": []}),
+                encoding="utf-8",
+            )
+            self.assertEqual(watch_prs.resolve_trusted_logins(None, project), ())
         finally:
             if prev is not None:
                 os.environ["WATCH_TRUSTED_LOGINS"] = prev

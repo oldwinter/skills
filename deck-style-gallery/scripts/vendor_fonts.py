@@ -29,7 +29,7 @@ TAG = re.compile(
 CJK = re.compile(
     r"\b(CJK|JP|KR|HK)\b"
     r"|\b(?:Sans|Serif|Mono|Hei|Song|Kai|FangSong|Ming)\s+(?:SC|TC)\b"
-    r"|(?:Noto\s+(?:Sans|Serif)|Source\s+Han|PingFang|Hiragino|Microsoft\s+YaHei"
+    r"|(?:Source\s+Han|PingFang|Hiragino|Microsoft\s+YaHei"
     r"|HarmonyOS\s+Sans|WenQuanYi|ZCOOL|LXGW|MiSans|Alibaba"
     r"|Ma\s+Shan\s+Zheng|Long\s+Cang|Zhi\s+Mang\s+Xing|SimHei|SimSun)",
     re.IGNORECASE,

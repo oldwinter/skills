@@ -118,13 +118,23 @@ def main() -> int:
         )
         expect_fail("broken link in references/*.md", "missing relative link", "guide.md")
 
-        # Case mismatch in relative link is caught even on case-insensitive macOS/Windows
+        # Case mismatch in relative link is caught even on case-insensitive macOS/Windows,
+        # including when repo is passed through an unresolved symlink path.
         reset()
         p = write_skill("demo", "demo", '"Case sensitivity check."')
         (scratch / "demo" / "references").mkdir()
         (scratch / "demo" / "references" / "Guide.md").write_text("ok\n", encoding="utf-8")
         p.write_text(p.read_text(encoding="utf-8") + "\nSee [g](references/guide.md).\n", encoding="utf-8")
         expect_fail("case-mismatched link", "missing relative link", "guide.md")
+        symlink_repo = Path(tmpdir) / "skills-link"
+        try:
+            symlink_repo.symlink_to(scratch, target_is_directory=True)
+        except OSError:
+            symlink_repo = None
+        if symlink_repo is not None:
+            sym_errs = mod.check(symlink_repo)
+            if not any("missing relative link" in e and "guide.md" in e for e in sym_errs):
+                fail(f"symlinked repo should still catch case-mismatched link, got: {sym_errs}")
 
         # Frontmatter failure cases
         reset()

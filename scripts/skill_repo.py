@@ -409,10 +409,15 @@ def path_exists_case_sensitive(root: Path, target: Path) -> bool:
 
     # Also validate the requested (unnormalized-case) relative path segments from root
     # when target is specified relative to root without case folding.
-    try:
-        norm = Path(os.path.normpath(str(target)))
-        norm_rel = norm.relative_to(Path(os.path.normpath(str(resolved_root))))
-    except ValueError:
+    norm = Path(os.path.normpath(str(target)))
+    norm_rel = None
+    for base in (Path(os.path.normpath(str(root))), Path(os.path.normpath(str(resolved_root)))):
+        try:
+            norm_rel = norm.relative_to(base)
+            break
+        except ValueError:
+            continue
+    if norm_rel is None:
         norm_rel = rel
 
     current = resolved_root
@@ -437,7 +442,7 @@ def check_markdown_links(md_path: Path, repo: Path, content: str) -> list[str]:
         local = relative_link_target(raw_target)
         if local is None:
             continue
-        candidate = md_path.parent / local
+        candidate = (resolved_repo / md_path.relative_to(repo)).parent / local
         try:
             resolved_candidate = candidate.resolve()
         except OSError:

@@ -27,7 +27,7 @@ function outputPathFor(inp) {
 }
 
 // Match CJK font families without misclassifying Latin small-caps fonts (e.g. "Cormorant SC").
-const CJK_RE = /\b(CJK|JP|KR|HK)\b|\b(?:Sans|Serif|Mono|Hei|Song|Kai|FangSong|Ming)\s+(?:SC|TC)\b|(?:Noto\s+(?:Sans|Serif)|Source\s+Han|PingFang|Hiragino|Microsoft\s+YaHei|HarmonyOS\s+Sans|WenQuanYi|ZCOOL|LXGW|MiSans|Alibaba|Ma\s+Shan\s+Zheng|Long\s+Cang|Zhi\s+Mang\s+Xing|SimHei|SimSun)/i;
+const CJK_RE = /\b(CJK|JP|KR|HK)\b|\b(?:Sans|Serif|Mono|Hei|Song|Kai|FangSong|Ming)\s+(?:SC|TC)\b|(?:Source\s+Han|PingFang|Hiragino|Microsoft\s+YaHei|HarmonyOS\s+Sans|WenQuanYi|ZCOOL|LXGW|MiSans|Alibaba|Ma\s+Shan\s+Zheng|Long\s+Cang|Zhi\s+Mang\s+Xing|SimHei|SimSun)/i;
 
 const W = positiveNum(process.env.SLIDE_W, 1920, 'SLIDE_W');
 const H = positiveNum(process.env.SLIDE_H, 1080, 'SLIDE_H');

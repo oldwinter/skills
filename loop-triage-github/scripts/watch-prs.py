@@ -328,9 +328,7 @@ def resolve_trusted_logins(explicit: list[str] | None, cwd: Path) -> tuple[str, 
     data = _find_nearest_config(cwd)
     configured = data.get("trustedLogins") if isinstance(data, dict) else None
     if isinstance(configured, list):
-        cleaned = tuple(str(item).strip() for item in configured if isinstance(item, str) and item.strip())
-        if cleaned:
-            return cleaned
+        return tuple(str(item).strip() for item in configured if isinstance(item, str) and item.strip())
     return DEFAULT_TRUSTED_LOGINS
 
 

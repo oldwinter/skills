@@ -16,7 +16,7 @@ from autoresearch_lib.common import ARError, PRESETS, SKILL_DIR, fmt, require_po
 from autoresearch_lib.git_ops import branch_name, head_sha, revert_to, snapshot, tree_of
 from autoresearch_lib.report import progress_line
 from autoresearch_lib.runner import kill_tree
-from autoresearch_lib.state import Lock, Session, effective, load, replay
+from autoresearch_lib.state import Lock, effective, load, replay
 
 WORKER_NUM_RE = re.compile(r"^worker-(\d+)\.")
 

@@ -19,7 +19,7 @@ Build a fixture copy outside the tracked tree, break one description, then compa
 ```powershell
 $fixture = Join-Path $repo ".scratch/verify-$stamp-fixture"
 New-Item -ItemType Directory -Force $fixture | Out-Null
-Copy-Item (Join-Path $repo "scripts"), (Join-Path $repo "README.md") $fixture -Recurse
+Copy-Item (Join-Path $repo "scripts"), (Join-Path $repo "README.md"), (Join-Path $repo "AGENTS.md"), (Join-Path $repo "LICENSE") $fixture -Recurse
 Get-ChildItem $repo -Directory |
     Where-Object { Test-Path (Join-Path $_.FullName "SKILL.md") } |
     ForEach-Object { Copy-Item $_.FullName $fixture -Recurse }
@@ -41,8 +41,8 @@ python3 (Join-Path $repo "scripts/check-skill-contracts") $fixture 1> (Join-Path
 ```bash
 fixture="$repo/.scratch/verify-$stamp-fixture"
 mkdir -p "$fixture"
-cp -R "$repo/scripts" "$repo/README.md" "$fixture/"
-for d in "$repo"/*/; do [ -f "$d/SKILL.md" ] && cp -R "$d" "$fixture/"; done
+cp -R "$repo/scripts" "$repo/README.md" "$repo/AGENTS.md" "$repo/LICENSE" "$fixture/"
+for d in "$repo"/*/; do [ -f "$d/SKILL.md" ] && cp -R "${d%/}" "$fixture/"; done
 cp -R "$repo/obsidian-skills" "$fixture/"
 
 bad="$fixture/tdd-pstack/SKILL.md"

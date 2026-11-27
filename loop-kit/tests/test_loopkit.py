@@ -600,9 +600,14 @@ class UnitTests(unittest.TestCase):
                     "--state-dir", str(inside_state),
                     "--suite-root", str(suite),
                 )
+                # Remove any desk directory created by init so doctor's read-only guard is proven
+                if (inside_state / "desk").exists():
+                    shutil.rmtree(inside_state / "desk")
                 code, out, _ = run_loopkit("--repo-root", str(repo), "doctor", "--suite-root", str(suite))
                 self.assertEqual(code, 1)
                 self.assertIn("must live outside", out)
+                self.assertIn("SKIP desk renders", out)
+                self.assertFalse((inside_state / "desk").exists())
 
                 code, out, _ = run_loopkit(
                     "--repo-root", str(repo), "lock", "acquire", "--name", "triage-github", "--json"

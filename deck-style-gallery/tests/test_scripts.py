@@ -49,7 +49,17 @@ class VendorFontsTests(unittest.TestCase):
     def test_cjk_classification_keeps_latin_small_caps_as_latin(self) -> None:
         for cjk in ("Noto Sans SC:wght@400;700", "Noto Serif TC", "Noto Sans JP", "Source Han Sans SC", "IBM Plex Sans KR"):
             self.assertTrue(vendor_fonts.is_cjk_family(cjk), cjk)
-        for latin in ("Cormorant SC:wght@600", "Alegreya SC", "Spectral SC", "Inter:wght@400..900", "Newsreader"):
+        for latin in (
+            "Cormorant SC:wght@600",
+            "Alegreya SC",
+            "Spectral SC",
+            "Inter:wght@400..900",
+            "Newsreader",
+            "Noto Sans",
+            "Noto Serif",
+            "Noto Sans Mono",
+            "Noto Sans Display",
+        ):
             self.assertFalse(vendor_fonts.is_cjk_family(latin), latin)
 
     def test_vendor_splits_latin_and_cjk_writes_subdir_fonts_and_is_idempotent(self) -> None:

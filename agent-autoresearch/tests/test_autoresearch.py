@@ -189,6 +189,7 @@ class ControllerTest(unittest.TestCase):
         self.assertTrue(git(self.repo, "branch", "--show-current").startswith("autoresearch/score-"))
         launcher = self.repo / ".autoresearch" / "ar"
         self.assertTrue(os.access(launcher, os.X_OK))
+        self.assertNotIn(b"\r\n", launcher.read_bytes())
         exclude = Path(git(self.repo, "rev-parse", "--git-path", "info/exclude"))
         exclude = exclude if exclude.is_absolute() else self.repo / exclude
         self.assertIn("/.autoresearch/", exclude.read_text(encoding="utf-8"))
@@ -273,8 +274,12 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual((self.repo / ".autoresearch" / "log.jsonl").read_text(encoding="utf-8"), prior_log)
         self.assertEqual(self.status()["best"], 8.0)
 
-        # Two consecutive successful --fresh calls in the same second produce unique archive dirs
-        self.init("--fresh", "--branch", "ar-2")
+        # Two consecutive successful --fresh calls in the same second produce unique archive dirs,
+        # and --checks log stays out of baseline["logs"].
+        self.init("--fresh", "--branch", "ar-2", "--checks", f"{sys.executable} bench/checks.py")
+        baseline_entry = [e for e in self.entries() if e.get("type") == "baseline"][-1]
+        self.assertTrue(all("checks" not in p for p in baseline_entry["logs"]), baseline_entry["logs"])
+        self.assertIn("/logs/", baseline_entry["checks"]["log"])
         self.init("--fresh", "--branch", "ar-3")
         archives = sorted((self.repo / ".autoresearch" / "archive").iterdir())
         self.assertEqual(len(archives), 2)

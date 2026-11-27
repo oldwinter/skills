@@ -261,13 +261,10 @@ def cmd_init(args: argparse.Namespace) -> int:
             _archive_prior_session(session, skip_names={"archive", "lock", ".fresh-logs"})
             session.logs.mkdir(parents=True, exist_ok=True)
             session.patches.mkdir(parents=True, exist_ok=True)
-            moved_logs: List[str] = []
             for log_file in sorted(staging_logs.iterdir()):
-                dest = session.logs / log_file.name
-                shutil.move(str(log_file), str(dest))
-                moved_logs.append(session.rel(dest))
+                shutil.move(str(log_file), str(session.logs / log_file.name))
             shutil.rmtree(staging_logs, ignore_errors=True)
-            result["logs"] = moved_logs or result["logs"]
+            result["logs"] = [p.replace("/.fresh-logs/", "/logs/") for p in result["logs"]]
             if checks and checks.get("log"):
                 checks["log"] = checks["log"].replace("/.fresh-logs/", "/logs/")
         else:

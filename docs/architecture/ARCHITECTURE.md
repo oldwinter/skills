@@ -9,7 +9,7 @@ This document captures the ideal-state architecture, module boundaries, dependen
 Non-negotiable product invariants:
 
 1. **Per-skill self-containment**: Installing any single skill copies only that skill's folder. Skills MUST NOT import code from repo-root `scripts/` or unrelated skills. The sole intentional multi-skill bundle is the `loop-*` suite (`loop-kit` + `loop-triage-github`, `loop-watch-social`, `loop-nightly-review`), which installs together and uses `../loop-kit/` relative links.
-2. **Zero external Python dependencies for repo gates & core skill CLIs**: Python standard library only (`>= 3.9` for repo gates, `>= 3.10` for skill packages that use PEP 604 runtime types where needed), with optional external runtimes explicitly documented only inside specialized skills (`deck-style-gallery`: Node/`playwright-core`, Pillow, `python-pptx`).
+2. **Zero external Python dependencies for repo gates & core skill CLIs**: Python standard library only (`>= 3.9` across repo gates and core skill packages via `from __future__ import annotations`), with optional external runtimes explicitly documented only inside specialized skills (`deck-style-gallery`: Node/`playwright-core`, Pillow, `python-pptx`).
 3. **Cross-platform parity (macOS, Linux, Windows)**: LF line endings (`.gitattributes`), explicit UTF-8 / `utf-8-sig` file and subprocess decoding, no POSIX-only lock or shell assumptions in Python tooling.
 4. **Public portability**: No personal machine paths, credentials, private sessions, or hardcoded operator environments in published skills or repo scripts.
 5. **External interface stability**: Preserve `just` recipe names (`check`, `check-all`, `doctor`, `test-skills`, and individual gate recipes), `scripts/{check-readme-map,check-skill-contracts,doctor}` CLI contracts, and `npx skills add` discovery/install behavior.
@@ -30,7 +30,7 @@ flowchart TD
   end
 
   subgraph PubSkills["Published Skills Layer (21 skills — independently installable)"]
-    MDONLY["12 Markdown-only skills\n(done, add-just-doctor, agent-harness-repair,\nchange-evidence, oldwinter-mode, orch-claude-pi-codex,\ntdd-pstack, teach-pstack, windows-leftover-cleanup,\nvault-moc, loop-watch-social, loop-nightly-review)"]
+    MDONLY["10 Standalone Markdown-only skills\n(done, add-just-doctor, agent-harness-repair,\nchange-evidence, oldwinter-mode, orch-claude-pi-codex,\ntdd-pstack, teach-pstack, windows-leftover-cleanup, vault-moc)"]
     STANDALONE["7 Standalone script-bearing skills\n(skills-doctor, agent-autoresearch, ci-speed,\nlongform-fiction, deck-style-gallery,\ncanvas-atlas, to-note)"]
     LOOPBUNDLE["Loop Suite (4 skills installed together)\nloop-kit ← loop-triage-github / loop-watch-social / loop-nightly-review"]
   end

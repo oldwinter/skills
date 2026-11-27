@@ -486,10 +486,12 @@ def collect_checks(
     else:
         checks.append(make_check("repo", "PASS", f"{configured} matches origin"))
 
-    state_dir = expand_state_dir(str((config or {}).get("stateDir") or default_state_dir("project")))
+    resolved_state = resolve_config(config, repo_root)["stateDir"] if config is not None else default_state_dir(repo_root.name)
+    state_dir = expand_state_dir(str(resolved_state))
+    state_inside_repo = config is not None and _is_inside(state_dir, repo_root)
     if config is None:
         checks.append(make_check("state dir", "SKIP", "no config to name the state dir"))
-    elif _is_inside(state_dir, repo_root):
+    elif state_inside_repo:
         checks.append(make_check("state dir", "FAIL", f"{state_dir} must live outside {repo_root}"))
     else:
         ok, detail = check_state_writable(state_dir)
@@ -497,6 +499,8 @@ def collect_checks(
 
     if config is None:
         checks.append(make_check("desk renders", "SKIP", "no config to name the desk"))
+    elif state_inside_repo:
+        checks.append(make_check("desk renders", "SKIP", "state dir is inside the repository"))
     else:
         ok, detail = check_desk_renders(state_dir)
         checks.append(make_check("desk renders", "PASS" if ok else "FAIL", detail))
@@ -763,9 +767,8 @@ def cmd_config(args: argparse.Namespace) -> int:
 def cmd_lock(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     config = load_config(repo_root)
-    state_dir = expand_state_dir(
-        str((config or {}).get("stateDir") or default_state_dir(Path(repo_root).name))
-    )
+    resolved_state = resolve_config(config, repo_root)["stateDir"] if config is not None else default_state_dir(repo_root.name)
+    state_dir = expand_state_dir(str(resolved_state))
     name = args.name
     if args.action == "acquire":
         result = lockfile.acquire(state_dir, name, stale_seconds=args.stale_seconds)
