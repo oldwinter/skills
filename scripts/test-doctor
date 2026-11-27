@@ -1,40 +1,175 @@
-#!/usr/bin/env bash
-# Fixture tests for scripts/doctor.
-set -euo pipefail
+#!/usr/bin/env python3
+"""Fixture tests for scripts/doctor and scripts/run-skill-tests."""
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
-doctor="$root/scripts/doctor"
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+from __future__ import annotations
 
-fail() {
-  echo "test-doctor: $1" >&2
-  exit 1
-}
+import importlib.machinery
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
-py="$(command -v python3)"
+ROOT = Path(__file__).resolve().parents[1]
+DOCTOR = ROOT / "scripts" / "doctor"
+RUNNER = ROOT / "scripts" / "run-skill-tests"
 
-"$py" "$doctor" >"$tmp/ok.out" || fail "doctor should pass in the current environment"
-grep -q 'PASS *python3' "$tmp/ok.out" || fail "should report python3"
-grep -q 'PASS *bash' "$tmp/ok.out" || fail "should report bash"
-grep -Eq '^PASS +bash +([A-Za-z]:)?[/\\]' "$tmp/ok.out" || fail "should show which bash resolves on PATH"
-grep -q 'SKIP *env file' "$tmp/ok.out" || fail "should document that no env file is required"
-grep -q 'SKIP *services' "$tmp/ok.out" || fail "should document the empty service inventory"
-grep -q 'CLAUDE.md' "$tmp/ok.out" || fail "should check the CLAUDE.md symlink"
-grep -q '^doctor: ' "$tmp/ok.out" || fail "should print a deterministic summary line"
-if grep -q 'FAIL' "$tmp/ok.out"; then
-  fail "healthy environment should produce no FAIL rows"
-fi
 
-mkdir -p "$tmp/empty"
-if env PATH="$tmp/empty" "$py" "$doctor" >"$tmp/bad.out" 2>&1; then
-  fail "missing tools should exit nonzero"
-fi
-grep -q 'FAIL *bash' "$tmp/bad.out" || fail "should name missing bash"
-grep -q 'FAIL *git' "$tmp/bad.out" || fail "should name missing git"
-grep -q 'FAIL *just' "$tmp/bad.out" || fail "should name missing just"
-grep -q 'PASS *python3' "$tmp/bad.out" || fail "python3 comes from the interpreter, not PATH"
+def load_module(path: Path, name: str):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
-just --show doctor >/dev/null 2>&1 || fail "justfile should expose a doctor recipe"
 
-echo "test-doctor: ok"
+def fail(msg: str) -> None:
+    print(f"test-doctor: {msg}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def main() -> int:
+    mod = load_module(DOCTOR, "repo_doctor")
+
+    # 1. Live doctor run passes and emits deterministic rows
+    ok = subprocess.run(
+        [sys.executable, str(DOCTOR)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if ok.returncode != 0:
+        fail(f"doctor should pass in the current environment:\n{ok.stdout}\n{ok.stderr}")
+    out = ok.stdout
+    for pattern, label in (
+        (r"PASS\s+python3", "report python3"),
+        (r"(PASS|WARN)\s+bash", "report bash"),
+        (r"^(PASS|WARN)\s+bash\s+([A-Za-z]:)?[/\\]", "show resolved bash path"),
+        (r"SKIP\s+env file", "document no env file"),
+        (r"SKIP\s+services", "document empty service inventory"),
+        (r"CLAUDE\.md", "check CLAUDE.md symlink"),
+        (r"^doctor: ", "print deterministic summary line"),
+    ):
+        if not re.search(pattern, out, re.MULTILINE):
+            fail(f"doctor should {label}:\n{out}")
+    if re.search(r"^FAIL\b", out, re.MULTILINE):
+        fail(f"healthy environment should produce no FAIL rows:\n{out}")
+
+    # 2. Missing tools on empty PATH exit nonzero and name missing binaries
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        empty = tmp / "empty"
+        empty.mkdir()
+        env = dict(os.environ)
+        env["PATH"] = str(empty)
+        bad = subprocess.run(
+            [sys.executable, str(DOCTOR)],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if bad.returncode == 0:
+            fail("missing tools should exit nonzero")
+        combined = bad.stdout + bad.stderr
+        for pattern, label in (
+            (r"FAIL\s+bash", "name missing bash"),
+            (r"FAIL\s+git", "name missing git"),
+            (r"FAIL\s+just", "name missing just"),
+            (r"PASS\s+python3", "keep python3 PASS from interpreter"),
+        ):
+            if not re.search(pattern, combined, re.MULTILINE):
+                fail(f"doctor on empty PATH should {label}:\n{combined}")
+
+        # 3. CLAUDE.md fixture tests (missing, regular file WARN, wrong-target FAIL, valid symlink PASS)
+        repo_missing = tmp / "missing_claude"
+        repo_missing.mkdir()
+        if mod.claude_link(repo_missing)[0] != "FAIL":
+            fail("missing CLAUDE.md should FAIL")
+
+        repo_regular = tmp / "regular_claude"
+        repo_regular.mkdir()
+        (repo_regular / "AGENTS.md").write_text("# agents\n", encoding="utf-8")
+        (repo_regular / "CLAUDE.md").write_text("# copy\n", encoding="utf-8")
+        if mod.claude_link(repo_regular)[0] != "WARN":
+            fail("regular-file CLAUDE.md should WARN")
+
+        repo_sym = tmp / "sym_claude"
+        repo_sym.mkdir()
+        (repo_sym / "AGENTS.md").write_text("# agents\n", encoding="utf-8")
+        (repo_sym / "OTHER.md").write_text("# other\n", encoding="utf-8")
+        try:
+            (repo_sym / "CLAUDE.md").symlink_to("OTHER.md")
+            if mod.claude_link(repo_sym)[0] != "FAIL":
+                fail("CLAUDE.md symlink pointing to OTHER.md should FAIL")
+            (repo_sym / "CLAUDE.md").unlink()
+            (repo_sym / "CLAUDE.md").symlink_to("AGENTS.md")
+            if mod.claude_link(repo_sym)[0] != "PASS":
+                fail("CLAUDE.md symlink pointing to AGENTS.md should PASS")
+        except OSError:
+            pass  # Windows without symlink privilege
+
+        # 4. WSL bash detection on Windows paths
+        if not mod.is_wsl_bash(r"C:\Windows\System32\bash.exe", platform_name="nt"):
+            fail("should detect Windows System32 WSL bash")
+        if mod.is_wsl_bash(r"C:\Program Files\Git\bin\bash.exe", platform_name="nt"):
+            fail("should not flag Git Bash as WSL")
+        if mod.is_wsl_bash("/usr/bin/bash", platform_name="posix"):
+            fail("should not flag POSIX bash as WSL")
+
+        # 5. run-skill-tests rejects empty tests/ directory (prevents silent Ran 0 tests)
+        repo_empty_tests = tmp / "empty_tests_repo"
+        (repo_empty_tests / "demo" / "tests").mkdir(parents=True)
+        (repo_empty_tests / "demo" / "SKILL.md").write_text(
+            '---\nname: demo\ndescription: "demo"\n---\n', encoding="utf-8"
+        )
+        zero_run = subprocess.run(
+            [sys.executable, str(RUNNER), "--repo", str(repo_empty_tests)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if zero_run.returncode == 0:
+            fail("run-skill-tests must fail when a discovered tests/ dir has 0 tests")
+        if "0 tests discovered" not in zero_run.stderr:
+            fail(f"expected '0 tests discovered' in stderr:\n{zero_run.stderr}")
+
+        # 6. run-skill-tests passes on a real test file
+        (repo_empty_tests / "demo" / "tests" / "test_ok.py").write_text(
+            "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+            encoding="utf-8",
+        )
+        good_run = subprocess.run(
+            [sys.executable, str(RUNNER), "--repo", str(repo_empty_tests)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if good_run.returncode != 0 or "1/1 suites passed (1 tests)" not in good_run.stdout:
+            fail(f"run-skill-tests should pass fixture:\n{good_run.stdout}\n{good_run.stderr}")
+
+    # 7. justfile exposes doctor recipe
+    just_show = subprocess.run(
+        ["just", "--show", "doctor"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if just_show.returncode != 0:
+        fail("justfile should expose a doctor recipe")
+
+    print("test-doctor: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

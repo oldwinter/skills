@@ -1,22 +1,21 @@
 #!/usr/bin/env python3
-"""Verify the README skill list against the repo tree."""
+"""Verify the README skill list, invocation sections, and obsidian-skills/AGENTS.md."""
 
 from __future__ import annotations
 
-import os
 import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import skill_repo  # noqa: E402
 
-def skill_dirs(repo: Path) -> list[Path]:
-    """Skill directories under repo, ignoring hidden local-scratch trees."""
-    dirs: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(repo):
-        dirnames[:] = [name for name in dirnames if not name.startswith(".")]
-        if "SKILL.md" in filenames and Path(dirpath) != repo:
-            dirs.append(Path(dirpath))
-    return sorted(dirs)
+BULLET_RE = re.compile(r"^- \*\*([A-Za-z0-9._-]+)\*\*")
+AUTO_HEADING_RE = re.compile(r"^###\s+自动引用")
+MANUAL_HEADING_RE = re.compile(r"^###\s+手动引用")
+HEADING_RE = re.compile(r"^#{1,6}\s+")
+OBSIDIAN_COUNT_RE = re.compile(r"^##\s+SKILLS\s*\((\d+)\)", re.MULTILINE)
+OBSIDIAN_ROW_RE = re.compile(r"^\|\s*`([A-Za-z0-9._-]+)`\s*\|", re.MULTILINE)
 
 
 def parse_stat(readme: str, label: str) -> int | None:
@@ -24,25 +23,146 @@ def parse_stat(readme: str, label: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def parse_readme_skills(readme: str) -> tuple[list[str], dict[str, str], bool]:
+    """Return `(listed_names, section_by_name, has_invocation_sections)`.
+
+    When `### 自动引用` or `### 手动引用` headings exist, only bullets inside those
+    two sections are collected so unrelated bold bullets elsewhere in README.md
+    are ignored. Otherwise falls back to scanning top-level skill bullets.
+    """
+    has_sections = bool(
+        re.search(AUTO_HEADING_RE.pattern, readme, re.MULTILINE)
+        or re.search(MANUAL_HEADING_RE.pattern, readme, re.MULTILINE)
+    )
+    listed: list[str] = []
+    sections: dict[str, str] = {}
+
+    if not has_sections:
+        for line in readme.splitlines():
+            m = BULLET_RE.match(line)
+            if m:
+                listed.append(m.group(1))
+        return listed, sections, False
+
+    current: str | None = None
+    for line in readme.splitlines():
+        if AUTO_HEADING_RE.match(line):
+            current = "auto"
+            continue
+        if MANUAL_HEADING_RE.match(line):
+            current = "manual"
+            continue
+        if HEADING_RE.match(line):
+            current = None
+            continue
+        if current is not None:
+            m = BULLET_RE.match(line)
+            if m:
+                name = m.group(1)
+                listed.append(name)
+                sections.setdefault(name, current)
+    return listed, sections, True
+
+
+def check_obsidian_agents(repo: Path, dirs: list[Path]) -> list[str]:
+    """Verify obsidian-skills/AGENTS.md skill table and count when present."""
+    agents_path = repo / "obsidian-skills" / "AGENTS.md"
+    if not agents_path.is_file():
+        return []
+    text, err = skill_repo.read_utf8_strict(agents_path)
+    if err is not None or text is None:
+        return [f"check-readme-map: unreadable obsidian-skills/AGENTS.md: {err}"]
+
+    obsidian_root = repo / "obsidian-skills"
+    actual = sorted(
+        d.name for d in dirs if d.parent == obsidian_root
+    )
+    errors: list[str] = []
+    listed = OBSIDIAN_ROW_RE.findall(text)
+    seen: set[str] = set()
+    for name in listed:
+        if name in seen:
+            errors.append(f"check-readme-map: obsidian-skills/AGENTS.md lists duplicate skill {name}")
+        seen.add(name)
+    for name in sorted(set(actual) - seen):
+        errors.append(f"check-readme-map: obsidian-skills/AGENTS.md missing skill {name}")
+    for name in sorted(seen - set(actual)):
+        errors.append(f"check-readme-map: obsidian-skills/AGENTS.md lists missing skill {name}")
+
+    count_match = OBSIDIAN_COUNT_RE.search(text)
+    got_count = int(count_match.group(1)) if count_match else None
+    if got_count != len(actual):
+        errors.append(
+            f"check-readme-map: obsidian-skills/AGENTS.md SKILLS count is {got_count!r}, tree has {len(actual)}"
+        )
+    return errors
+
+
 def check(repo: Path) -> list[str]:
     readme_path = repo / "README.md"
     if not readme_path.is_file():
         return ["check-readme-map: missing README.md"]
-    readme = readme_path.read_text(encoding="utf-8")
-    listed = set(re.findall(r"^- \*\*([A-Za-z0-9._-]+)\*\*", readme, flags=re.MULTILINE))
-    dirs = skill_dirs(repo)
-    names = {path.name for path in dirs}
-    errors = [f"check-readme-map: README missing skill {name}" for name in sorted(names - listed)]
+    readme, err = skill_repo.read_utf8_strict(readme_path)
+    if err is not None or readme is None:
+        return [f"check-readme-map: unreadable README.md: {err}"]
+
+    dirs = skill_repo.discover_skills(repo)
+    errors: list[str] = []
+
+    # Detect duplicate skill names across directories
+    by_name: dict[str, list[Path]] = {}
+    for path in dirs:
+        by_name.setdefault(path.name, []).append(path)
+    for name, paths in sorted(by_name.items()):
+        if len(paths) > 1:
+            joined = ", ".join(p.relative_to(repo).as_posix() for p in paths)
+            errors.append(f"check-readme-map: duplicate skill name {name}: {joined}")
+
+    listed_list, sections, has_sections = parse_readme_skills(readme)
+    listed: set[str] = set()
+    for name in listed_list:
+        if name in listed:
+            errors.append(f"check-readme-map: README lists duplicate skill {name}")
+        listed.add(name)
+
+    names = set(by_name.keys())
+    errors += [f"check-readme-map: README missing skill {name}" for name in sorted(names - listed)]
     errors += [f"check-readme-map: README lists missing skill {name}" for name in sorted(listed - names)]
+
+    if has_sections:
+        for path in dirs:
+            name = path.name
+            if name not in sections:
+                continue
+            skill_md = path / "SKILL.md"
+            text, read_err = skill_repo.read_utf8_strict(skill_md)
+            if read_err is not None or text is None:
+                continue
+            fm = skill_repo.parse_skill_frontmatter(text, name, skill_md.relative_to(repo))
+            if fm.manual is None:
+                continue
+            want_section = "manual" if fm.manual else "auto"
+            got_section = sections[name]
+            if got_section != want_section:
+                want_label = "手动引用" if want_section == "manual" else "自动引用"
+                got_label = "手动引用" if got_section == "manual" else "自动引用"
+                errors.append(
+                    f"check-readme-map: README section mismatch for {name}: "
+                    f"listed under {got_label}, SKILL.md requires {want_label}"
+                )
+
     for label, want in (("Skill directories", len(dirs)), ("Unique names", len(names))):
         got = parse_stat(readme, label)
         if got != want:
             errors.append(f"check-readme-map: README **{label}** is {got!r}, tree has {want}")
+
+    errors.extend(check_obsidian_agents(repo, dirs))
     return errors
 
 
-def main() -> int:
-    repo = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[1]
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    repo = Path(args[0]).resolve() if args else Path(__file__).resolve().parents[1]
     errors = check(repo)
     if errors:
         print("\n".join(errors), file=sys.stderr)

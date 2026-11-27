@@ -14,7 +14,7 @@ The consumer path that `README.md` → 装 documents: pull one named skill out o
 A consumer runs, from their own project:
 
 ```bash
-npx --yes skills@latest add oldwinter/skills --skill done change-evidence --full-depth
+npx --yes skills@latest add oldwinter/skills --skill done change-evidence
 ```
 
 Here the source is the local checkout instead of `oldwinter/skills`, which is the same code path without the clone. The skill lands in the project's `.claude/skills/<name>/` (Claude Code) and/or the project's `.agents/skills` store, and `skills-lock.json` appears at the project root.

@@ -1,53 +1,169 @@
-#!/usr/bin/env bash
-# Fixture tests for scripts/check-readme-map.
-set -euo pipefail
+#!/usr/bin/env python3
+"""Fixture tests for scripts/check-readme-map."""
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
-check="$root/scripts/check-readme-map"
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+from __future__ import annotations
 
-fail() {
-  echo "test-check-readme-map: $1" >&2
-  exit 1
-}
+import importlib.machinery
+import importlib.util
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
-chmod +x "$check"
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "check-readme-map"
 
-"$check" "$root" >/dev/null || fail "live README should satisfy the map check"
 
-fixture="$tmp/skills"
-mkdir -p "$fixture/done" "$fixture/obsidian-skills/to-note"
-printf '%s\n' '---' 'name: done' 'description: demo' '---' >"$fixture/done/SKILL.md"
-printf '%s\n' '---' 'name: to-note' 'description: demo' '---' >"$fixture/obsidian-skills/to-note/SKILL.md"
+def load_module(path: Path, name: str):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
-cat >"$fixture/README.md" <<'MD'
-- **done** — demo
-- **gone** — demo
 
-- **Skill directories**: 1
-MD
+def write_skill(repo: Path, rel_dir: str, name: str, *, manual: bool = False) -> None:
+    d = repo / rel_dir
+    d.mkdir(parents=True, exist_ok=True)
+    lines = ["---", f"name: {name}", 'description: "Demo skill."']
+    if manual:
+        lines.append("disable-model-invocation: true")
+    lines.extend(["---", "", f"# {name}", ""])
+    (d / "SKILL.md").write_text("\n".join(lines), encoding="utf-8")
 
-if "$check" "$fixture" >/dev/null 2>"$tmp/bad.err"; then
-  fail "incomplete README should fail"
-fi
-grep -q 'missing skill to-note' "$tmp/bad.err" || fail "should name the unlisted skill"
-grep -q 'lists missing skill gone' "$tmp/bad.err" || fail "should name the listed but absent skill"
-grep -q 'Skill directories' "$tmp/bad.err" || fail "should report directory count drift"
-grep -q 'Unique names' "$tmp/bad.err" || fail "should require the unique-name count"
 
-cat >"$fixture/README.md" <<'MD'
-- **done** — demo
-- **to-note** — demo
+def fail(msg: str) -> None:
+    print(f"test-check-readme-map: {msg}", file=sys.stderr)
+    raise SystemExit(1)
 
-- **Skill directories**: 2
-- **Unique names**: 2
-MD
 
-"$check" "$fixture" >/dev/null || fail "complete README fixture should pass"
+def expect_error(errors: list[str], phrase: str, label: str) -> None:
+    joined = "\n".join(errors)
+    if phrase not in joined:
+        fail(f"{label}: expected {phrase!r} in:\n{joined or '(no errors)'}")
 
-mkdir -p "$fixture/.scratch/stray-skill"
-printf '%s\n' '---' 'name: stray-skill' 'description: demo' '---' >"$fixture/.scratch/stray-skill/SKILL.md"
-"$check" "$fixture" >/dev/null || fail "hidden scratch skills should be ignored"
 
-echo "test-check-readme-map: ok"
+def main() -> int:
+    mod = load_module(SCRIPT, "check_readme_map")
+
+    # 1. Live repo passes via CLI subprocess
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), str(ROOT)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        fail(f"live README should satisfy map check:\n{proc.stderr}")
+    if "matches the repo tree" not in proc.stdout:
+        fail(f"unexpected stdout on live repo: {proc.stdout!r}")
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+
+        # 2. Incomplete flat README fails with all expected diagnostics
+        f1 = tmp / "flat"
+        write_skill(f1, "done", "done", manual=True)
+        write_skill(f1, "obsidian-skills/to-note", "to-note", manual=False)
+        (f1 / "README.md").write_text(
+            "- **done** — demo\n- **gone** — demo\n\n- **Skill directories**: 1\n",
+            encoding="utf-8",
+        )
+        errs = mod.check(f1)
+        expect_error(errs, "missing skill to-note", "unlisted skill")
+        expect_error(errs, "lists missing skill gone", "absent listed skill")
+        expect_error(errs, "Skill directories", "directory count drift")
+        expect_error(errs, "Unique names", "missing unique count")
+
+        # 3. Complete flat README + hidden scratch skill ignored
+        (f1 / "README.md").write_text(
+            "- **done** — demo\n- **to-note** — demo\n\n"
+            "- **Skill directories**: 2\n- **Unique names**: 2\n",
+            encoding="utf-8",
+        )
+        write_skill(f1, ".scratch/stray-skill", "stray-skill")
+        errs = mod.check(f1)
+        if errs:
+            fail(f"complete fixture with hidden scratch should pass: {errs}")
+
+        # 4. Sectioned README enforces 自动引用 vs 手动引用 and ignores unrelated bullets
+        f2 = tmp / "sectioned"
+        write_skill(f2, "auto-a", "auto-a", manual=False)
+        write_skill(f2, "manual-b", "manual-b", manual=True)
+        (f2 / "README.md").write_text(
+            "# Demo\n\n"
+            "## Intro\n"
+            "- **NotASkill** — unrelated bold bullet outside sections\n\n"
+            "## Skills\n\n"
+            "### 自动引用（模型可自行触发）\n\n"
+            "- **auto-a** — demo\n\n"
+            "### 手动引用（只在显式触发）\n\n"
+            "- **manual-b** — demo\n\n"
+            "## Statistics\n\n"
+            "- **Skill directories**: 2\n"
+            "- **Unique names**: 2\n",
+            encoding="utf-8",
+        )
+        errs = mod.check(f2)
+        if errs:
+            fail(f"valid sectioned README should pass: {errs}")
+
+        # 5. Swapping auto/manual sections fails
+        (f2 / "README.md").write_text(
+            "### 自动引用\n\n- **manual-b** — wrong\n\n"
+            "### 手动引用\n\n- **auto-a** — wrong\n\n"
+            "- **Skill directories**: 2\n- **Unique names**: 2\n",
+            encoding="utf-8",
+        )
+        errs = mod.check(f2)
+        expect_error(errs, "section mismatch for manual-b", "manual listed under auto")
+        expect_error(errs, "section mismatch for auto-a", "auto listed under manual")
+
+        # 6. Duplicate skill listing in README fails
+        (f2 / "README.md").write_text(
+            "### 自动引用\n\n- **auto-a** — ok\n- **auto-a** — dup\n\n"
+            "### 手动引用\n\n- **manual-b** — ok\n\n"
+            "- **Skill directories**: 2\n- **Unique names**: 2\n",
+            encoding="utf-8",
+        )
+        errs = mod.check(f2)
+        expect_error(errs, "duplicate skill auto-a", "duplicate README entry")
+
+        # 7. Duplicate skill name across directories fails
+        f3 = tmp / "dupdirs"
+        write_skill(f3, "alpha", "alpha")
+        write_skill(f3, "obsidian-skills/alpha", "alpha")
+        (f3 / "README.md").write_text(
+            "- **alpha** — dup\n- **Skill directories**: 2\n- **Unique names**: 1\n",
+            encoding="utf-8",
+        )
+        errs = mod.check(f3)
+        expect_error(errs, "duplicate skill name alpha", "duplicate skill directory name")
+
+        # 8. obsidian-skills/AGENTS.md parity check
+        f4 = tmp / "obsidian"
+        write_skill(f4, "obsidian-skills/to-note", "to-note")
+        write_skill(f4, "obsidian-skills/vault-moc", "vault-moc")
+        (f4 / "README.md").write_text(
+            "### 自动引用\n\n- **to-note** — a\n- **vault-moc** — b\n\n"
+            "- **Skill directories**: 2\n- **Unique names**: 2\n",
+            encoding="utf-8",
+        )
+        (f4 / "obsidian-skills" / "AGENTS.md").write_text(
+            "# obsidian-skills\n\n## SKILLS (1)\n| Skill | Description |\n|---|---|\n"
+            "| `to-note` | a |\n| `ghost` | b |\n",
+            encoding="utf-8",
+        )
+        errs = mod.check(f4)
+        expect_error(errs, "obsidian-skills/AGENTS.md missing skill vault-moc", "obsidian missing")
+        expect_error(errs, "obsidian-skills/AGENTS.md lists missing skill ghost", "obsidian extra")
+        expect_error(errs, "obsidian-skills/AGENTS.md SKILLS count", "obsidian count drift")
+
+    print("test-check-readme-map: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

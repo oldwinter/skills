@@ -4,13 +4,13 @@ The skills that ship code also ship unittest suites. They are slower than the ga
 
 ## Sub-features
 
-- `just test-skills` runs every suite declared in the `test-skills` recipe; derive the expected paths from `justfile`.
-- One suite at a time when only one skill changed: `python3 -m unittest discover -s <skill>/tests -q`.
+- `just test-skills` delegates to `python3 scripts/run-skill-tests`, which discovers every published `<skill>/tests` directory automatically and fails hard if any discovered suite runs 0 tests.
+- One suite at a time when only one skill changed: `python3 scripts/run-skill-tests --suite <skill>` or `python3 -m unittest discover -s <skill>/tests -q`.
 - The suites are Python-only; `bash` is not required for them.
 
 ## How to get to it (user POV)
 
-README → 校验 lists `just test-skills` as the suite command next to `just check`. `AGENTS.md` does not require it for a Markdown-only change, but the justfile treats it as the story for script-bearing skills (`loop-kit`'s `loopkit.py`, `agent-autoresearch`'s helpers, the Obsidian and fiction tooling).
+README → 校验 lists `just test-skills` and `just check-all` next to `just check`. `just test-skills` discovers all script-bearing skill test suites automatically so adding a new skill suite requires no `justfile` edit.
 
 ## Driving it with unittest
 
@@ -25,10 +25,10 @@ just test-skills > "$ev/test-skills.txt" 2> "$ev/test-skills.err"; echo "test-sk
 Observable end state that proves it works:
 
 - exit `0`;
-- `test-skills.txt` carries one `Ran N tests` block per declared suite and no `FAILED`;
-- all declared suites each ran rather than being skipped as a missing directory.
+- `test-skills.txt` lists one `PASS <skill>/tests Ran N tests in ...` line per discovered suite and ends with `run-skill-tests: M/M suites passed (K tests)`;
+- no `FAIL` line appears in `test-skills.err`.
 
-A single suite, with the same evidence discipline:
+A single suite, with the same evidence discipline (note: direct `unittest` prints `Ran N tests` to stderr, so merge streams with `2>&1`):
 
 ```powershell
 python3 -m unittest discover -s loop-kit/tests -q 1> (Join-Path $ev "loop-kit-tests.txt") 2>&1
@@ -42,7 +42,7 @@ echo "loop-kit exit=$?"
 
 ## Gotchas
 
-- A missing `tests/` directory makes `unittest discover` pass with zero tests; count the blocks rather than trusting the exit code alone.
+- Direct `python3 -m unittest discover` writes `Ran N tests` to **stderr** and exits `0` on a missing/empty directory; prefer `just test-skills` / `python3 scripts/run-skill-tests --suite <skill>`, which prints structured summaries to stdout and fails on 0 tests.
 - The suites run from the repo root (the recipes do), so paths inside tests are relative to it; running from elsewhere can pass vacuously.
 - This target is slow (unittest discovery across skill trees). It is a separate drive from `just check` because `check` must stay fast.
 - Python bytecode from a run lands in `__pycache__/` directories, which `.gitignore` already covers.

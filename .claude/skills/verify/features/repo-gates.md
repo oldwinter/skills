@@ -4,8 +4,9 @@ The maintainer path: `just check` (README map, skill contracts, fixture tests) a
 
 ## Sub-features
 
-- `just check` — README map (`check-readme-map`), frontmatter/link/personal-path audit (`check-skill-contracts`), and the three fixture suites that prove those checks themselves behave.
+- `just check` — README map (`check-readme-map`), frontmatter/link/personal-path audit (`check-skill-contracts`), and the three pure-Python fixture suites that prove those checks and `run-skill-tests` behave.
 - `just doctor` — python3, resolved `bash`, git, just, and the `CLAUDE.md` → `AGENTS.md` symlink.
+- `just check-all` — runs `check`, `doctor`, and `test-skills` together before opening a PR.
 - Individual recipes when only one gate is relevant (`just check-readme-map`, `just test-doctor`, ...).
 - The checkers accept an explicit repo path, which is how a fixture tree is audited (`python3 scripts/check-skill-contracts <tree>`).
 
@@ -29,13 +30,13 @@ Observable end state that proves it works:
 
 - exit `0` for both;
 - `check.txt` contains `check-readme-map: README skill list matches the repo tree.`, `check-skill-contracts: audited skill contracts pass.`, and `test-check-readme-map: ok` / `test-check-skill-contracts: ok` / `test-doctor: ok`;
-- `doctor.txt` ends with `doctor: 5 pass, 0 warn, 0 fail, 2 skip` (the two `SKIP` rows are the deliberately empty env-file and services checks);
+- `doctor.txt` ends with `doctor: ... 0 fail, 2 skip` (`5 pass, 0 warn, 0 fail, 2 skip` on POSIX or Windows with symlinks enabled; `4 pass, 1 warn, 0 fail, 2 skip` on Windows checkouts where `CLAUDE.md` is a regular file);
 - `check.err` only repeats the recipe commands.
 
 ## Gotchas
 
 - `just check` prunes hidden directories, so `.claude/` and `.scratch/` are never audited — a verify skill there cannot break the gate, and cannot rely on it either.
-- `test-*` recipes call `bash`; WSL bash does not share the Windows filesystem. If those rows fail oddly, read the `bash` row in `doctor.txt` first.
+- `test-*` recipes are pure Python (`python3 scripts/test-*`) and do not depend on `bash`; `just doctor` still flags Windows WSL `System32\bash.exe` as `WARN` for shell-based verification recipes.
 - `just doctor` exits non-zero on any `FAIL`, but `SKIP` and `WARN` still exit `0` — assert the summary line, not only the code.
 - The fixture tests run the checkers against fixture trees; a failure there means the check logic regressed even when this repo's tree passes.
 - `test-skills` is not part of `check`; a green `just check` says nothing about the skill unittest suites (see [skill-test-suites.md](skill-test-suites.md)).

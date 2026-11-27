@@ -1,250 +1,333 @@
-#!/usr/bin/env bash
-# Fixture tests for scripts/check-skill-contracts.
-set -euo pipefail
+#!/usr/bin/env python3
+"""Fixture tests for scripts/check-skill-contracts."""
 
-root="$(cd "$(dirname "$0")/.." && pwd)"
-check="$root/scripts/check-skill-contracts"
-py="$(command -v python3)"
-tmp="$(mktemp -d)"
-scratch="$tmp/skills"
-trap 'rm -rf "$tmp"' EXIT
+from __future__ import annotations
 
-fail() {
-  echo "test-check-skill-contracts: $1" >&2
-  exit 1
-}
+import importlib.machinery
+import importlib.util
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
-reset() {
-  rm -rf "$scratch"
-  mkdir -p "$scratch"
-}
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "check-skill-contracts"
 
-# write_skill <dir> <name> <description>
-write_skill() {
-  mkdir -p "$scratch/$1"
-  printf '%s\n' '---' "name: $2" "description: $3" '---' '' "# $2" >"$scratch/$1/SKILL.md"
-}
 
-# expect_failure <label> <stderr phrase> [offending skill dir]
-expect_failure() {
-  local label="$1" phrase="$2" skill="${3:-}"
-  if "$py" "$check" "$scratch" >"$tmp/out" 2>"$tmp/err"; then
-    fail "broken fixture should fail: $label"
-  fi
-  grep -q "$phrase" "$tmp/err" || fail "should report '$phrase' for $label: $(head -1 "$tmp/err")"
-  if [ -n "$skill" ]; then
-    grep -q "$skill" "$tmp/err" || fail "should name offending skill '$skill' for $label"
-  fi
-}
+def load_module(path: Path, name: str):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
-"$py" "$check" "$root" >/dev/null || fail "live tree should satisfy the skill contracts"
 
-# A valid skill passes: resolvable relative links, skipped targets, portable homes.
-reset
-write_skill demo demo "A demo skill used by the contract fixtures."
-mkdir -p "$scratch/demo/references"
-printf 'guide\n' >"$scratch/demo/references/guide.md"
-cat >>"$scratch/demo/SKILL.md" <<'MD'
+def fail(msg: str) -> None:
+    print(f"test-check-skill-contracts: {msg}", file=sys.stderr)
+    raise SystemExit(1)
 
-See [guide](references/guide.md#usage), [dir](references), [query](references/guide.md?raw=1),
-[web](https://example.com/docs), [mail](mailto:maintainers@example.com), [top](#contract),
-and [placeholder](references/<name>.md).
 
-```text
-[fenced example](references/does-not-exist.md)
-```
+def main() -> int:
+    mod = load_module(SCRIPT, "check_skill_contracts")
 
-Portable homes stay allowed: ~/.claude/skills and $HOME/skills.
-MD
-"$py" "$check" "$scratch" >/dev/null || fail "valid fixture with resolvable links should pass"
+    # 1. Live tree passes via real CLI invocation
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPT), str(ROOT)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if proc.returncode != 0:
+        fail(f"live tree should satisfy skill contracts:\n{proc.stderr}")
+    if "audited skill contracts pass" not in proc.stdout:
+        fail(f"unexpected stdout on live tree: {proc.stdout!r}")
 
-# Hidden directories are local scratch state, not repo content.
-mkdir -p "$scratch/.scratch/stray-skill"
-printf '%s\n' '---' 'name: stray-skill' 'description: "unterminated' >"$scratch/.scratch/stray-skill/SKILL.md"
-"$py" "$check" "$scratch" >/dev/null || fail "hidden directories should be ignored"
+    with tempfile.TemporaryDirectory() as tmpdir:
+        scratch = Path(tmpdir) / "skills"
 
-reset
-mkdir -p "$scratch/demo"
-printf '# no frontmatter here\n' >"$scratch/demo/SKILL.md"
-expect_failure "missing frontmatter" "missing frontmatter" demo
+        def reset() -> None:
+            if scratch.exists():
+                shutil.rmtree(scratch)
+            scratch.mkdir(parents=True)
 
-reset
-mkdir -p "$scratch/demo"
-printf '%s\n' '---' 'name: demo' 'description: frontmatter never closes.' >"$scratch/demo/SKILL.md"
-expect_failure "unterminated frontmatter" "unterminated frontmatter" demo
+        def write_skill(rel_dir: str, name: str, description: str, extra: str = "") -> Path:
+            d = scratch / rel_dir
+            d.mkdir(parents=True, exist_ok=True)
+            lines = ["---", f"name: {name}", f"description: {description}"]
+            if extra:
+                lines.append(extra)
+            lines.extend(["---", "", f"# {name}", ""])
+            p = d / "SKILL.md"
+            p.write_text("\n".join(lines), encoding="utf-8")
+            return p
 
-reset
-mkdir -p "$scratch/demo"
-printf '%s\n' '---' 'description: name is absent here.' '---' >"$scratch/demo/SKILL.md"
-expect_failure "missing name" "missing or multiline name" demo
+        def expect_pass(label: str) -> None:
+            errs = mod.check(scratch)
+            if errs:
+                fail(f"{label} should pass, got:\n" + "\n".join(errs))
 
-reset
-write_skill demo other "name and directory should agree."
-expect_failure "name mismatch" "frontmatter name mismatch" demo
+        def expect_fail(label: str, phrase: str, skill: str = "") -> list[str]:
+            errs = mod.check(scratch)
+            if not errs:
+                fail(f"broken fixture should fail: {label}")
+            joined = "\n".join(errs)
+            if phrase not in joined:
+                fail(f"should report {phrase!r} for {label}, got:\n{joined}")
+            if skill and skill not in joined:
+                fail(f"should name {skill!r} for {label}, got:\n{joined}")
+            return errs
 
-reset
-mkdir -p "$scratch/demo"
-printf '%s\n' '---' 'name: demo' 'description: >' '  folded text' '---' >"$scratch/demo/SKILL.md"
-expect_failure "block scalar" "block-scalar description" demo
+        # Valid skill: resolvable links, skipped targets, nested fences, inline code, portable homes
+        reset()
+        p = write_skill("demo", "demo", '"A demo skill used by the contract fixtures."')
+        (scratch / "demo" / "references").mkdir()
+        (scratch / "demo" / "references" / "guide.md").write_text(
+            "See [back](../SKILL.md) and `inline [ignored](nope.md)`.\n", encoding="utf-8"
+        )
+        p.write_text(
+            p.read_text(encoding="utf-8")
+            + "\nSee [guide](references/guide.md#usage), [dir](references), "
+            "[query](references/guide.md?raw=1), [web](https://example.com/docs), "
+            "[mail](mailto:maintainers@example.com), [top](#contract), "
+            "[placeholder](references/<name>.md), and [tpl]({{rulesPath}}).\n\n"
+            "````markdown\n"
+            "```text\n"
+            "[fenced example](references/does-not-exist.md)\n"
+            "```\n"
+            "[still inside 4-backtick fence](references/also-missing.md)\n"
+            "````\n\n"
+            "Inline code link ignored: `[fake](references/missing.md)`.\n"
+            "Portable homes stay allowed: ~/.claude/skills and $HOME/skills.\n",
+            encoding="utf-8",
+        )
+        expect_pass("valid fixture with resolvable links and nested fences")
 
-reset
-write_skill demo demo "Use <skill-name> placeholders."
-expect_failure "angle bracket" "angle bracket in description" demo
+        # Hidden directories are pruned
+        (scratch / ".scratch" / "stray-skill").mkdir(parents=True)
+        (scratch / ".scratch" / "stray-skill" / "SKILL.md").write_text(
+            '---\nname: stray-skill\ndescription: "unterminated\n', encoding="utf-8"
+        )
+        expect_pass("hidden scratch directories should be ignored")
 
-# A plain YAML scalar cannot contain ": ": the value parses as a nested mapping and
-# the skills CLI skips the skill silently, so the install looks like it worked.
-reset
-write_skill demo demo "One tick of the loop: collect and act."
-expect_failure "unquoted colon" "unquoted description with" demo
+        # Broken link inside references/*.md is now caught
+        (scratch / "demo" / "references" / "guide.md").write_text(
+            "Broken [ref](does-not-exist.md).\n", encoding="utf-8"
+        )
+        expect_fail("broken link in references/*.md", "missing relative link", "guide.md")
 
-reset
-mkdir -p "$scratch/demo"
-printf '%s\n' '---' 'name: demo' 'description: "One tick of the loop: collect and act."' '---' >"$scratch/demo/SKILL.md"
-"$py" "$check" "$scratch" >/dev/null || fail "a quoted description containing ': ' should pass"
+        # Case mismatch in relative link is caught even on case-insensitive macOS/Windows
+        reset()
+        p = write_skill("demo", "demo", '"Case sensitivity check."')
+        (scratch / "demo" / "references").mkdir()
+        (scratch / "demo" / "references" / "Guide.md").write_text("ok\n", encoding="utf-8")
+        p.write_text(p.read_text(encoding="utf-8") + "\nSee [g](references/guide.md).\n", encoding="utf-8")
+        expect_fail("case-mismatched link", "missing relative link", "guide.md")
 
-reset
-write_skill bad_name bad_name "Underscores are not hyphen-case."
-expect_failure "invalid name" "invalid skill name" bad_name
+        # Frontmatter failure cases
+        reset()
+        (scratch / "demo").mkdir()
+        (scratch / "demo" / "SKILL.md").write_text("# no frontmatter here\n", encoding="utf-8")
+        expect_fail("missing frontmatter", "missing frontmatter", "demo")
 
-reset
-long="$(printf 'x%.0s' {1..1025})"
-write_skill demo demo "$long"
-expect_failure "description over 1024 chars" "description too long" demo
+        reset()
+        (scratch / "demo").mkdir()
+        (scratch / "demo" / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: never closes.\n", encoding="utf-8"
+        )
+        expect_fail("unterminated frontmatter", "unterminated frontmatter", "demo")
 
-reset
-ok="$(printf 'y%.0s' {1..1024})"
-write_skill demo demo "$ok"
-"$py" "$check" "$scratch" >/dev/null || fail "exactly 1024 description characters should pass"
+        reset()
+        (scratch / "demo").mkdir()
+        (scratch / "demo" / "SKILL.md").write_text("---\n---\n", encoding="utf-8")
+        errs = expect_fail("empty frontmatter", "missing or multiline name", "demo")
+        if "unterminated" in "\n".join(errs):
+            fail("empty frontmatter should not report unterminated")
 
-reset
-quoted="$(printf 'q%.0s' {1..1024})"
-mkdir -p "$scratch/demo"
-printf '%s\n' '---' 'name: demo' "description: \"$quoted\"" '---' >"$scratch/demo/SKILL.md"
-"$py" "$check" "$scratch" >/dev/null || fail "quoted 1024-char description should pass after quote stripping"
+        reset()
+        (scratch / "demo").mkdir()
+        (scratch / "demo" / "SKILL.md").write_text(
+            "---\nname:\ndescription: demo\n---\n", encoding="utf-8"
+        )
+        expect_fail("empty name does not swallow next line", "missing or multiline name", "demo")
 
-reset
-quoted_long="$(printf 'w%.0s' {1..1025})"
-mkdir -p "$scratch/demo"
-printf '%s\n' '---' 'name: demo' "description: \"$quoted_long\"" '---' >"$scratch/demo/SKILL.md"
-expect_failure "quoted description over limit" "description too long" demo
+        reset()
+        write_skill("demo", "other", '"name and directory should agree."')
+        expect_fail("name mismatch", "frontmatter name mismatch", "demo")
 
-reset
-write_skill demo demo "Relative links must resolve."
-printf '\nSee [guide](references/missing-guide.md).\n' >>"$scratch/demo/SKILL.md"
-expect_failure "missing relative link" "missing relative link" demo
-grep -q 'missing-guide.md' "$tmp/err" || fail "should name the broken relative link target"
+        reset()
+        (scratch / "demo").mkdir()
+        (scratch / "demo" / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: >\n  folded text\n---\n", encoding="utf-8"
+        )
+        expect_fail("block scalar", "block-scalar description", "demo")
 
-user="fixtureuser"
-reset
-write_skill demo demo "A desktop note that must not leak a device path."
-printf '\nNotes live in /Users/%s/Documents.\n' "$user" >>"$scratch/demo/SKILL.md"
-expect_failure "macOS home path" "personal machine path" demo
+        reset()
+        write_skill("demo", "demo", '"> 5 minutes latency budget."')
+        expect_fail("quoted angle bracket rejected for angle bracket, not block scalar", "angle bracket", "demo")
 
-reset
-write_skill demo demo "A desktop note that must not leak a device path."
-printf '\nHome is /home/%s/work.\n' "$user" >>"$scratch/demo/SKILL.md"
-expect_failure "Linux home path" "personal machine path" demo
+        reset()
+        write_skill("demo", "demo", '"| pipe inside quotes is valid"')
+        expect_pass("quoted string starting with pipe is not a block scalar")
 
-reset
-write_skill demo demo "A desktop note that must not leak a device path."
-printf '\nTemp is C:\\Users\\%s\\AppData.\n' "$user" >>"$scratch/demo/SKILL.md"
-expect_failure "Windows home path" "personal machine path" demo
+        reset()
+        write_skill("demo", "demo", '"Use <skill-name> placeholders."')
+        expect_fail("angle bracket", "angle bracket in description", "demo")
 
-# agents/openai.yaml is optional; when present it must parse and advertise.
-reset
-write_skill demo demo "A demo skill used by the contract fixtures."
-mkdir -p "$scratch/demo/agents"
-cat >"$scratch/demo/agents/openai.yaml" <<'YAML'
-interface:
-  display_name: "Demo"
-  short_description: "A demo skill"
-  default_prompt: "Use $demo for fixture coverage."
+        reset()
+        write_skill("demo", "demo", "One tick of the loop: collect and act.")
+        expect_fail("unquoted colon", "unquoted description with", "demo")
 
-policy:
-  allow_implicit_invocation: true
-YAML
-"$py" "$check" "$scratch" >/dev/null || fail "a well-formed agents/openai.yaml should pass"
+        reset()
+        write_skill("demo", "demo", '"One tick of the loop: collect and act." # trailing comment')
+        expect_pass("quoted description with ': ' and trailing comment")
 
-reset
-write_skill demo demo "A demo skill used by the contract fixtures."
-mkdir -p "$scratch/demo/agents"
-printf 'interface:\n  display_name Demo\n' >"$scratch/demo/agents/openai.yaml"
-expect_failure "unparseable openai.yaml" "invalid agents/openai.yaml" demo
+        reset()
+        write_skill("demo", "demo", '"unterminated quote')
+        expect_fail("unterminated quoted description", "invalid description scalar", "demo")
 
-reset
-write_skill demo demo "A demo skill used by the contract fixtures."
-mkdir -p "$scratch/demo/agents"
-printf 'interface:\n  display_name: "Demo"\n' >"$scratch/demo/agents/openai.yaml"
-expect_failure "openai.yaml missing keys" "missing interface.default_prompt" demo
+        reset()
+        write_skill("demo", "demo", "line one\n  indented continuation")
+        expect_fail("multiline indented frontmatter", "multiline or indented", "demo")
 
-reset
-write_skill demo demo "A demo skill used by the contract fixtures."
-mkdir -p "$scratch/demo/agents"
-cat >"$scratch/demo/agents/openai.yaml" <<'YAML'
-interface:
-  display_name: "Demo"
-  short_description: "A demo skill"
-  default_prompt: "Use $other for fixture coverage."
+        reset()
+        write_skill("demo", "demo", '"ok"', extra="disable_model_invocation: true")
+        expect_fail("underscore typo in disable-model-invocation", "disable_model_invocation", "demo")
 
-policy:
-  allow_implicit_invocation: maybe
-YAML
-expect_failure "wrong-name prompt and non-boolean flag" "does not invoke" demo
-grep -q 'must be true or false' "$tmp/err" || fail "should also report the non-boolean flag"
+        reset()
+        write_skill("bad_name", "bad_name", '"Underscores are not hyphen-case."')
+        expect_fail("invalid name", "invalid skill name", "bad_name")
 
-# Invocation is a two-marker contract that must agree across harnesses:
-# SKILL.md `disable-model-invocation: true` (Claude Code) pairs with
-# agents/openai.yaml `policy.allow_implicit_invocation: false` (Codex).
-reset
-mkdir -p "$scratch/demo/agents"
-printf '%s\n' '---' 'name: demo' 'description: "A demo skill used by the contract fixtures."' 'disable-model-invocation: true' '---' >"$scratch/demo/SKILL.md"
-cat >"$scratch/demo/agents/openai.yaml" <<'YAML'
-interface:
-  display_name: "Demo"
-  short_description: "A demo skill"
-  default_prompt: "Use $demo for fixture coverage."
+        reset()
+        write_skill("demo", "demo", "x" * 1025)
+        expect_fail("description over 1024", "description too long", "demo")
 
-policy:
-  allow_implicit_invocation: false
-YAML
-"$py" "$check" "$scratch" >/dev/null || fail "a user-invoked skill with both markers should pass"
+        reset()
+        write_skill("demo", "demo", "y" * 1024)
+        expect_pass("exactly 1024 plain chars")
 
-reset
-mkdir -p "$scratch/demo/agents"
-printf '%s\n' '---' 'name: demo' 'description: "A demo skill used by the contract fixtures."' 'disable-model-invocation: true' '---' >"$scratch/demo/SKILL.md"
-cat >"$scratch/demo/agents/openai.yaml" <<'YAML'
-interface:
-  display_name: "Demo"
-  short_description: "A demo skill"
-  default_prompt: "Use $demo for fixture coverage."
+        reset()
+        write_skill("demo", "demo", f'"{"q" * 1024}"')
+        expect_pass("quoted 1024 chars")
 
-policy:
-  allow_implicit_invocation: true
-YAML
-expect_failure "user-invoked skill with implicit invocation allowed" "invocation markers disagree" demo
+        reset()
+        write_skill("demo", "demo", f'"{"w" * 1025}"')
+        expect_fail("quoted 1025 chars", "description too long", "demo")
 
-reset
-write_skill demo demo "A demo skill used by the contract fixtures."
-mkdir -p "$scratch/demo/agents"
-cat >"$scratch/demo/agents/openai.yaml" <<'YAML'
-interface:
-  display_name: "Demo"
-  short_description: "A demo skill"
-  default_prompt: "Use $demo for fixture coverage."
+        # Duplicate skill names across directories
+        reset()
+        write_skill("demo", "demo", '"first"')
+        write_skill("nested/demo", "demo", '"second"')
+        expect_fail("duplicate skill name across dirs", "duplicate skill name", "demo")
 
-policy:
-  allow_implicit_invocation: false
-YAML
-expect_failure "implicit invocation disallowed without the SKILL.md marker" "invocation markers disagree" demo
+        # Personal paths (macOS, Linux, Windows)
+        user = "fixtureuser"
+        for label, snippet in (
+            ("macOS home path", f"\nNotes live in /Users/{user}/Documents.\n"),
+            ("Linux home path", f"\nHome is /home/{user}/work.\n"),
+            ("Windows home path", f"\nTemp is C:\\Users\\{user}\\AppData.\n"),
+        ):
+            reset()
+            p = write_skill("demo", "demo", '"No device paths."')
+            p.write_text(p.read_text(encoding="utf-8") + snippet, encoding="utf-8")
+            expect_fail(label, "personal machine path", "demo")
 
-reset
-mkdir -p "$scratch/demo"
-printf '%s\n' '---' 'name: demo' 'description: "A demo skill used by the contract fixtures."' 'disable-model-invocation: true' '---' >"$scratch/demo/SKILL.md"
-expect_failure "user-invoked skill without agents/openai.yaml" "needs agents/openai.yaml" demo
+        # agents/openai.yaml validation
+        def write_yaml(body: str) -> None:
+            d = scratch / "demo" / "agents"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "openai.yaml").write_text(body, encoding="utf-8")
 
-reset
-mkdir -p "$scratch/demo"
-printf '%s\n' '---' 'name: demo' 'description: "A demo skill used by the contract fixtures."' 'disable-model-invocation: false' '---' >"$scratch/demo/SKILL.md"
-expect_failure "disable-model-invocation that is not true" "disable-model-invocation must be true" demo
+        reset()
+        write_skill("demo", "demo", '"A demo skill."')
+        write_yaml(
+            'interface:\n  display_name: "Demo"\n  short_description: "A demo skill"\n'
+            '  default_prompt: "Use $demo for fixture coverage."\n\n'
+            "policy:\n  allow_implicit_invocation: true\n"
+        )
+        expect_pass("valid openai.yaml")
 
-echo "test-check-skill-contracts: ok"
+        reset()
+        write_skill("demo", "demo", '"A demo skill."')
+        write_yaml('interface:\n  display_name Demo\n')
+        expect_fail("unparseable openai.yaml", "invalid agents/openai.yaml", "demo")
+
+        reset()
+        write_skill("demo", "demo", '"A demo skill."')
+        write_yaml('interface: oops\n  display_name: "Demo"\n')
+        expect_fail("indented key under scalar in openai.yaml", "invalid agents/openai.yaml", "demo")
+
+        reset()
+        write_skill("demo", "demo", '"A demo skill."')
+        write_yaml('interface:\n    display_name: "Demo"\n  short_description: "Bad indent"\n')
+        expect_fail("inconsistent indent in openai.yaml", "invalid agents/openai.yaml", "demo")
+
+        reset()
+        write_skill("demo", "demo", '"A demo skill."')
+        write_yaml(
+            'interface:\n  display_name: ""\n  short_description: "ok"\n'
+            '  default_prompt: "Use $demo"\npolicy:\n  allow_implicit_invocation: true\n'
+        )
+        expect_fail("empty quoted display_name", "missing interface.display_name", "demo")
+
+        reset()
+        write_skill("demo", "demo", '"A demo skill."')
+        write_yaml(
+            'interface:\n  display_name: "Demo"\n  short_description: "ok"\n'
+            '  default_prompt: "Use $demo-extra for fixture coverage."\n'
+            "policy:\n  allow_implicit_invocation: maybe\n"
+        )
+        errs = expect_fail("word-boundary prompt and non-boolean flag", "does not invoke", "demo")
+        if "must be true or false" not in "\n".join(errs):
+            fail("should also report non-boolean allow_implicit_invocation")
+
+        reset()
+        write_skill("demo", "demo", '"A demo skill."')
+        write_yaml(
+            'interface:\n  display_name: "Demo"\n  short_description: "ok"\n'
+            '  default_prompt: "Use $demo"\n'
+            "policy:\n  allow_implicit_invocation: false\n  allow_implicit_invocation: true\n"
+        )
+        expect_fail("duplicate key in openai.yaml", "duplicate key", "demo")
+
+        # Invocation two-marker contract
+        reset()
+        write_skill("demo", "demo", '"Manual skill."', extra="disable-model-invocation: true")
+        write_yaml(
+            'interface:\n  display_name: "Demo"\n  short_description: "Manual"\n'
+            '  default_prompt: "Use $demo"\npolicy:\n  allow_implicit_invocation: false\n'
+        )
+        expect_pass("user-invoked skill with matching markers")
+
+        reset()
+        write_skill("demo", "demo", '"Manual skill."', extra="disable-model-invocation: true")
+        write_yaml(
+            'interface:\n  display_name: "Demo"\n  short_description: "Manual"\n'
+            '  default_prompt: "Use $demo"\npolicy:\n  allow_implicit_invocation: true\n'
+        )
+        expect_fail("user-invoked with implicit true", "invocation markers disagree", "demo")
+
+        reset()
+        write_skill("demo", "demo", '"Auto skill."')
+        write_yaml(
+            'interface:\n  display_name: "Demo"\n  short_description: "Auto"\n'
+            '  default_prompt: "Use $demo"\npolicy:\n  allow_implicit_invocation: false\n'
+        )
+        expect_fail("auto skill with implicit false", "invocation markers disagree", "demo")
+
+        reset()
+        write_skill("demo", "demo", '"Manual skill."', extra="disable-model-invocation: true")
+        expect_fail("manual skill without openai.yaml", "needs agents/openai.yaml", "demo")
+
+        reset()
+        write_skill("demo", "demo", '"Bad marker."', extra="disable-model-invocation: false")
+        expect_fail("disable-model-invocation false", "disable-model-invocation must be true", "demo")
+
+    print("test-check-skill-contracts: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
