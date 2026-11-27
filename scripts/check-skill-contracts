@@ -28,6 +28,9 @@ PERSONAL_PATH_RE = re.compile(
     r"|[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9._-]+"
 )
 
+# User-invoked skills keep a human-facing summary with trigger phrasing stripped (AGENTS.md).
+MANUAL_TRIGGER_RE = re.compile(r"\bmanual invocation only\b|\buse\s+(?:when|for|to)\b", re.IGNORECASE)
+
 
 def check_openai_yaml(skill_file: Path, rel: Path, manual: bool | None) -> list[str]:
     """Validate agents/openai.yaml when present (and require it for user-invoked skills)."""
@@ -130,6 +133,10 @@ def check(repo: Path) -> list[str]:
             continue
         fm = skill_repo.parse_skill_frontmatter(content, skill_dir.name, rel)
         failures.extend(fm.errors)
+        if fm.manual and fm.description and MANUAL_TRIGGER_RE.search(fm.description):
+            failures.append(
+                f"user-invoked skill description should strip trigger phrasing: {rel.as_posix()}"
+            )
         failures.extend(check_openai_yaml(skill_file, rel, fm.manual))
         failures.extend(check_script_tests(skill_dir, skill_dir.relative_to(repo).as_posix()))
 

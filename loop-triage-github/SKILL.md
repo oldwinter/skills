@@ -1,6 +1,6 @@
 ---
 name: loop-triage-github
-description: "One tick of the GitHub maintenance loop for the repository named in .loop/config.json: send what the maintainer already approved, triage the issues created in the configured window, fix what is worth fixing test-first, follow the owner's own pull requests through CI, review and merge, and draft every outbound action to the Reply Desk. Pull requests by anyone else are skipped unread. Manual invocation only: use when the user says /loop-triage-github."
+description: "One tick of the GitHub maintenance loop for the repository in .loop/config.json: send maintainer-approved drafts, triage issues in the configured window, fix worth-fixing bugs test-first, follow the owner's own PRs through CI/review/merge, and draft every outbound action to the Reply Desk. Pull requests by anyone else are skipped unread."
 disable-model-invocation: true
 ---
 

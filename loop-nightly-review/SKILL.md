@@ -1,6 +1,6 @@
 ---
 name: loop-nightly-review
-description: "The retrospective loop: review the commits merged since the last review for what had to be fixed again, what should not have merged and what was verified too thinly, record one-sentence lessons with their evidence in LESSONS.md, promote a lesson seen on three or more distinct days into the project rules, and draft one cleanup PR only where behaviour stays identical. Manual invocation only: use when the user says /loop-nightly-review."
+description: "Retrospective maintenance loop: review commits merged since the last review, record evidence-backed lessons in LESSONS.md, promote lessons seen on three or more distinct days into project rules, and draft one behavior-preserving cleanup PR."
 disable-model-invocation: true
 ---
 

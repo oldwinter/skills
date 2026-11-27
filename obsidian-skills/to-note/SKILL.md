@@ -9,7 +9,7 @@ Turn what the user hands over (text, a page's content, a research result, or the
 
 ## Steps
 
-1. **Find the vault.** A vault path the user names wins. Otherwise run `python3` (or `python` / `py -3` where `python3` is not on PATH) `<this skill's folder>/scripts/find_vaults.py`. It prints `source<TAB>path` for each folder with `.obsidian/`, best first: `env` (`OBSIDIAN_VAULT_ROOT`, printed alone when it names a vault), `open` (open in Obsidian now), `recent`, then `found` by a shallow search of the home folder. Use the `env` line, else the only `open` line, else the only line; with several candidates left, ask once which vault, listing their paths.
+1. **Find the vault.** A vault path the user names wins. Otherwise run `python3` (or `python` / `py -3` where `python3` is not on PATH) on [scripts/find_vaults.py](scripts/find_vaults.py) (`<this skill's folder>/scripts/find_vaults.py`). It prints `source<TAB>path` for each folder with `.obsidian/`, best first: `env` (`OBSIDIAN_VAULT_ROOT`, printed alone when it names a vault), `open` (open in Obsidian now), `recent`, or `found` (shallow home-folder fallback when no registered vault exists). Use the `env` line, else the only `open` line, else the only line; with several candidates left, ask once which vault, listing their paths.
 
    Done when: exactly one vault root, and it contains `.obsidian/`.
 

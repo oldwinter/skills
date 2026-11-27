@@ -322,6 +322,19 @@ def main() -> int:
         expect_fail("manual skill without openai.yaml", "needs agents/openai.yaml", "demo")
 
         reset()
+        write_skill(
+            "demo",
+            "demo",
+            '"Manual skill. Use when the user asks for demo."',
+            extra="disable-model-invocation: true",
+        )
+        write_yaml(
+            'interface:\n  display_name: "Demo"\n  short_description: "Manual"\n'
+            '  default_prompt: "Use $demo"\npolicy:\n  allow_implicit_invocation: false\n'
+        )
+        expect_fail("manual skill with trigger phrasing in description", "strip trigger phrasing", "demo")
+
+        reset()
         write_skill("demo", "demo", '"Bad marker."', extra="disable-model-invocation: false")
         expect_fail("disable-model-invocation false", "disable-model-invocation must be true", "demo")
 

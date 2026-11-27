@@ -1,6 +1,6 @@
 ---
 name: loop-watch-social
-description: "One tick of the community feedback loop: collect new posts from the configured X, Discord and Reddit sources, filter the raw collection with a cheap model before anything bulky reaches the main context, turn real bugs and requests into fixes, draft every outbound reply as a desk card, and close the loop only once a fix is live. Manual invocation only: use when the user says /loop-watch-social."
+description: "One tick of the community feedback loop: collect new posts from configured X, Discord, and Reddit sources, filter raw collection with a cheap model before anything bulky reaches the main context, fix real bugs and requests, draft every outbound reply as a desk card, and reply only once a fix is live."
 disable-model-invocation: true
 ---
 

@@ -58,20 +58,9 @@ ArgoCD sync, Kargo promotion, password reset, group invite, or message send.
 Repository-specific `just doctor` implementations are separate diagnostics;
 their configuration and safety contract do not transfer to this runner.
 
-## Catalog Maintenance
+## Catalog And Transfer Boundaries
 
-Each capability declares local executables, permission, access owner, repair
-instruction, a fixed probe identifier, execution approval, and any unverified
-target/runtime dependencies. Skill entries link existing evidence files and
-declare execution profiles. A profile is a list of required capability IDs;
-an array in that list is a choice of alternative capability IDs.
-External skill packages, agent web/MCP tools, and remote-host runtimes are manual
-capabilities: they cannot be inferred from a local CLI being on `PATH`.
-
-The catalog validator rejects unknown keys/probes/capabilities, missing evidence,
-paths escaping the repository, and missing or stale skill entries. Tool hints
-are lexical discovery aids; prose mentions and optional branches can be false
-positives. Follow the source before changing a requirement.
+Catalog schema, capability fields, profile syntax, live target flags, and update discipline are defined in [catalog.md](catalog.md). Keep one reminder when updating a catalog: tool hints are lexical discovery aids (prose mentions and optional branches can be false positives), so verify prerequisites against the skill source before changing a requirement.
 
 When transferring a workflow, review all four independent boundaries:
 

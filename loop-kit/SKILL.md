@@ -1,6 +1,6 @@
 ---
 name: loop-kit
-description: Set up and check the maintenance-loop suite in a repository. Writes .loop/config.json, the state directory, the LESSONS.md and acceptance-rules templates, the marked block in AGENTS.md, and the tick lock, then verifies the install with doctor. Use when the user asks to set up, install, configure, or check the loops, or when a tick skill stops because the config is missing.
+description: Set up and check the maintenance-loop suite in a repository, writing .loop/config.json, the state directory, LESSONS.md and acceptance-rules templates, the marked block in AGENTS.md, the tick lock, and doctor verification.
 disable-model-invocation: true
 ---
 

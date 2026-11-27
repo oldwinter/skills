@@ -52,7 +52,7 @@ A moved or upgraded install with a live owner is not a leftover: re-point it, or
 - Windows PowerShell 5.1 reads `.ps1` files as ANSI, so a script holding CJK key names mangles them on the way into an elevated child process. Pass such scripts as `-EncodedCommand` (UTF-16LE base64).
 - Elevation: `Start-Process -Verb RunAs` prompts by default. With `ConsentPromptBehaviorAdmin` at 0 on an admin account it elevates silently; otherwise ask the user to approve the UAC dialog instead of assuming the work ran.
 - Hunt the second copy of live config. Steam writes library roots to both `steamapps\libraryfolders.vdf` and `config\libraryfolders.vdf`; cleaning one leaves Steam finding the dead root again.
-- MSI products: uninstall with `msiexec /X{GUID} /qn`, which removes the `Uninstall` key and the `Installer\UserData\...\Products` registration together. Delete an orphan `Uninstall` key only after the product registration and the install directory are both gone.
+- MSI products: uninstall with `msiexec /X{GUID} /qn /norestart`, which removes the `Uninstall` key and the `Installer\UserData\...\Products` registration together. Delete an orphan `Uninstall` key only after the product registration and the install directory are both gone.
 
 ## Delete or keep
 
