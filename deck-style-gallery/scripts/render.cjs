@@ -10,47 +10,98 @@
 //      CHROMIUM_PATH    browser executable (default: Playwright's own)
 //      SLIDE_W, SLIDE_H CSS viewport (default 1920x1080); SLIDE_SCALE (default 2)
 const path = require('path');
-const { chromium } = require(process.env.PLAYWRIGHT_CORE || 'playwright-core');
+const { pathToFileURL } = require('url');
 
-const W = +(process.env.SLIDE_W || 1920), H = +(process.env.SLIDE_H || 1080);
-const SCALE = +(process.env.SLIDE_SCALE || 2), TRIES = 6;
+function positiveNum(raw, fallback, name) {
+  if (raw === undefined || raw === '') return fallback;
+  const val = Number(raw);
+  if (!Number.isFinite(val) || val <= 0) {
+    console.error(`render.cjs: invalid ${name}: ${raw}`);
+    process.exit(2);
+  }
+  return val;
+}
+
+function outputPathFor(inp) {
+  return /\.html?$/i.test(inp) ? inp.replace(/\.html?$/i, '.png') : `${inp}.png`;
+}
+
+// Match CJK font families without misclassifying Latin small-caps fonts (e.g. "Cormorant SC").
+const CJK_RE = /\b(CJK|JP|KR|HK)\b|\b(?:Sans|Serif|Mono|Hei|Song|Kai|FangSong|Ming)\s+(?:SC|TC)\b|(?:Noto\s+(?:Sans|Serif)|Source\s+Han|PingFang|Hiragino|Microsoft\s+YaHei|HarmonyOS\s+Sans|WenQuanYi|ZCOOL|LXGW|MiSans|Alibaba|Ma\s+Shan\s+Zheng|Long\s+Cang|Zhi\s+Mang\s+Xing|SimHei|SimSun)/i;
+
+const W = positiveNum(process.env.SLIDE_W, 1920, 'SLIDE_W');
+const H = positiveNum(process.env.SLIDE_H, 1080, 'SLIDE_H');
+const SCALE = positiveNum(process.env.SLIDE_SCALE, 2, 'SLIDE_SCALE');
+const TRIES = positiveNum(process.env.SLIDE_TRIES, 6, 'SLIDE_TRIES');
 
 (async () => {
   const args = process.argv.slice(2);
+  if (!args.length) {
+    console.error('usage: node render.cjs --check | slide.html [more.html ...]');
+    process.exit(2);
+  }
+
+  let chromium;
+  const modName = process.env.PLAYWRIGHT_CORE || 'playwright-core';
+  try {
+    ({ chromium } = require(modName));
+  } catch (err) {
+    console.error(`render.cjs: cannot load ${modName} (set PLAYWRIGHT_CORE): ${err.message}`);
+    process.exit(2);
+  }
+
   const opts = process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {};
   const browser = await chromium.launch(opts);
-  if (args[0] === '--check') { console.log('ok', browser.version()); await browser.close(); return; }
   let failed = 0;
-  for (const f of args) {
-    const inp = path.resolve(f), out = inp.replace(/\.html?$/, '.png');
-    let done = false;
-    for (let i = 1; i <= TRIES && !done; i++) {
-      const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: SCALE });
-      try {
-        await page.goto('file://' + inp, { waitUntil: 'networkidle', timeout: 90000 });
-        const r = await page.evaluate(async () => {
-          await document.fonts.ready;
-          const remote = !!document.querySelector('link[href*="fonts.googleapis"]');
-          const faces = [...document.fonts];
-          const latin = faces.filter(x => !/SC|TC|JP|KR|CJK/.test(x.family));
-          await Promise.all(latin.map(x => x.load().catch(() => null)));
-          await document.fonts.ready;
-          const bad = latin.filter(x => x.status !== 'loaded').map(x => `${x.family} ${x.weight}`);
-          return { n: faces.length, remote, bad: [...new Set(bad)] };
-        });
-        if ((r.remote && r.n === 0) || r.bad.length) {
-          console.log(`${f} try ${i}: fonts missing ${r.n === 0 ? '(stylesheet failed)' : r.bad.join(', ')}`);
-        } else {
-          await page.waitForTimeout(800);
-          await page.screenshot({ path: out });
-          console.log(`${f} ok (try ${i})`);
-          done = true;
-        }
-      } catch (e) { console.log(`${f} try ${i}: ${e.message.slice(0, 100)}`); }
-      await page.close();
+  try {
+    if (args[0] === '--check') {
+      console.log('ok', browser.version());
+      return;
     }
-    if (!done) { failed++; console.log(`${f} FAILED after ${TRIES} tries; run vendor_fonts.py`); }
+    const cjkSource = CJK_RE.source;
+    for (const f of args) {
+      const inp = path.resolve(f);
+      const out = outputPathFor(inp);
+      const fileUrl = pathToFileURL(inp).href;
+      let done = false;
+      for (let i = 1; i <= TRIES && !done; i++) {
+        const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: SCALE });
+        try {
+          await page.goto(fileUrl, { waitUntil: 'networkidle', timeout: 90000 });
+          const r = await page.evaluate(async (pattern) => {
+            const cjkRe = new RegExp(pattern, 'i');
+            await document.fonts.ready;
+            const fontSheet = !!document.querySelector(
+              'link[rel="stylesheet"][href*="fonts.googleapis"], link[rel="stylesheet"][href*="fonts/"]'
+            );
+            const faces = [...document.fonts];
+            const latin = faces.filter(x => !cjkRe.test(x.family));
+            await Promise.all(latin.map(x => x.load().catch(() => null)));
+            await document.fonts.ready;
+            const bad = latin.filter(x => x.status !== 'loaded').map(x => `${x.family} ${x.weight}`);
+            return { n: faces.length, fontSheet, bad: [...new Set(bad)] };
+          }, cjkSource);
+          if ((r.fontSheet && r.n === 0) || r.bad.length) {
+            console.log(`${f} try ${i}: fonts missing ${r.n === 0 ? '(stylesheet failed)' : r.bad.join(', ')}`);
+          } else {
+            await page.waitForTimeout(800);
+            await page.screenshot({ path: out });
+            console.log(`${f} ok (try ${i})`);
+            done = true;
+          }
+        } catch (e) {
+          console.log(`${f} try ${i}: ${String(e && e.message || e).slice(0, 120)}`);
+        } finally {
+          await page.close();
+        }
+      }
+      if (!done) {
+        failed++;
+        console.log(`${f} FAILED after ${TRIES} tries; run vendor_fonts.py`);
+      }
+    }
+  } finally {
+    await browser.close();
   }
-  await browser.close();
   process.exit(failed ? 1 : 0);
 })();

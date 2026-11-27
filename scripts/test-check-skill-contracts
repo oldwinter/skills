@@ -325,6 +325,16 @@ def main() -> int:
         write_skill("demo", "demo", '"Bad marker."', extra="disable-model-invocation: false")
         expect_fail("disable-model-invocation false", "disable-model-invocation must be true", "demo")
 
+        # Script-bearing skill must ship tests/test_*.py
+        reset()
+        write_skill("demo", "demo", '"Has script without tests."')
+        (scratch / "demo" / "scripts").mkdir()
+        (scratch / "demo" / "scripts" / "tool.py").write_text("print('hi')\n", encoding="utf-8")
+        expect_fail("script without tests", "missing tests/test_*.py", "demo")
+        (scratch / "demo" / "tests").mkdir()
+        (scratch / "demo" / "tests" / "test_tool.py").write_text("# ok\n", encoding="utf-8")
+        expect_pass("script with tests/test_*.py")
+
     print("test-check-skill-contracts: ok")
     return 0
 

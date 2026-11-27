@@ -11,71 +11,148 @@ from __future__ import annotations
 import json
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-HOME = Path.home()
-SKIP = {"Library", "AppData", "node_modules", "Applications", "Music", "Movies", "Pictures"}
+SKIP = frozenset({"Library", "AppData", "node_modules", "Applications", "Music", "Movies", "Pictures"})
 DEPTH = 4
 
 
-def registries() -> list[Path]:
+def _safe_is_vault(path: Path) -> bool:
+    try:
+        return (path / ".obsidian").is_dir()
+    except OSError:
+        return False
+
+
+def _safe_resolve(path: Path) -> Path | None:
+    try:
+        return path.resolve()
+    except OSError:
+        return None
+
+
+def _coerce_ts(raw: object) -> float:
+    try:
+        return float(raw or 0)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def registries(home: Path | None = None, env: Mapping[str, str] | None = None) -> list[Path]:
     """Obsidian's own vault list on macOS, Windows, Linux, Flatpak, and Snap."""
-    appdata = Path(os.environ.get("APPDATA", HOME / "AppData" / "Roaming"))
-    config = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config"))
+    base_home = home if home is not None else Path.home()
+    environ = env if env is not None else os.environ
+    appdata = Path(environ.get("APPDATA") or (base_home / "AppData" / "Roaming"))
+    config = Path(environ.get("XDG_CONFIG_HOME") or (base_home / ".config"))
     return [
-        HOME / "Library" / "Application Support" / "obsidian" / "obsidian.json",
+        base_home / "Library" / "Application Support" / "obsidian" / "obsidian.json",
         appdata / "obsidian" / "obsidian.json",
         config / "obsidian" / "obsidian.json",
-        HOME / ".var" / "app" / "md.obsidian.Obsidian" / "config" / "obsidian" / "obsidian.json",
-        HOME / "snap" / "obsidian" / "current" / ".config" / "obsidian" / "obsidian.json",
+        base_home / ".var" / "app" / "md.obsidian.Obsidian" / "config" / "obsidian" / "obsidian.json",
+        base_home / "snap" / "obsidian" / "current" / ".config" / "obsidian" / "obsidian.json",
     ]
 
 
-def registered() -> Iterator[tuple[str, Path]]:
-    for registry in registries():
+def registered(
+    home: Path | None = None, env: Mapping[str, str] | None = None
+) -> list[tuple[str, Path]]:
+    """Collect and sort vaults across all Obsidian registries (open first, then newest ts)."""
+    entries: list[tuple[bool, float, Path]] = []
+    for registry in registries(home=home, env=env):
         try:
-            vaults = json.loads(registry.read_text(encoding="utf-8")).get("vaults", {})
-        except (OSError, ValueError, AttributeError):
+            payload = json.loads(registry.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
             continue
-        entries = [v for v in vaults.values() if isinstance(v, dict) and v.get("path")]
-        for vault in sorted(entries, key=lambda v: (not v.get("open"), -float(v.get("ts") or 0))):
-            yield ("open" if vault.get("open") else "recent"), Path(vault["path"])
+        if not isinstance(payload, dict):
+            continue
+        vaults = payload.get("vaults")
+        if not isinstance(vaults, dict):
+            continue
+        for vault in vaults.values():
+            if not isinstance(vault, dict):
+                continue
+            raw_path = vault.get("path")
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                continue
+            entries.append((bool(vault.get("open")), _coerce_ts(vault.get("ts")), Path(raw_path)))
+
+    entries.sort(key=lambda item: (not item[0], -item[1], str(item[2])))
+    return [("open" if is_open else "recent", path) for is_open, _, path in entries]
 
 
-def searched() -> Iterator[tuple[str, Path]]:
-    icloud = HOME / "Library" / "Mobile Documents" / "iCloud~md~obsidian" / "Documents"
-    if icloud.is_dir():
-        yield from (("found", child) for child in sorted(icloud.iterdir()))
-    for root, dirs, _ in os.walk(HOME):
+def searched(home: Path | None = None) -> Iterator[tuple[str, Path]]:
+    """Shallow fallback search of iCloud Obsidian folder and user home."""
+    base_home = home if home is not None else Path.home()
+    icloud = base_home / "Library" / "Mobile Documents" / "iCloud~md~obsidian" / "Documents"
+    try:
+        if icloud.is_dir():
+            for child in sorted(icloud.iterdir()):
+                yield "found", child
+    except OSError:
+        pass
+    for root, dirs, _ in os.walk(base_home):
         here = Path(root)
-        if (here / ".obsidian").is_dir():
+        if _safe_is_vault(here):
             yield "found", here
             dirs.clear()
             continue
-        depth = len(here.relative_to(HOME).parts)
-        dirs[:] = [] if depth >= DEPTH else sorted(
-            d for d in dirs if not d.startswith(".") and d not in SKIP
+        depth = len(here.relative_to(base_home).parts)
+        dirs[:] = (
+            []
+            if depth >= DEPTH
+            else sorted(d for d in dirs if not d.startswith(".") and d not in SKIP)
         )
 
 
-def main() -> int:
-    env = Path(os.environ.get("OBSIDIAN_VAULT_ROOT", "")).expanduser()
-    if os.environ.get("OBSIDIAN_VAULT_ROOT") and (env / ".obsidian").is_dir():
-        print(f"env\t{env.resolve()}")
-        return 0
-    candidates = list(registered())
-    if not any((path / ".obsidian").is_dir() for _, path in candidates):
-        candidates += searched()
+def discover_vaults(
+    *, home: Path | None = None, env: Mapping[str, str] | None = None
+) -> list[tuple[str, Path]]:
+    """Return deduplicated `(source, resolved_path)` pairs in priority order."""
+    environ = env if env is not None else os.environ
+    env_raw = environ.get("OBSIDIAN_VAULT_ROOT")
+    if env_raw:
+        env_path = Path(env_raw).expanduser()
+        resolved = _safe_resolve(env_path)
+        if resolved is not None and _safe_is_vault(resolved):
+            return [("env", resolved)]
+
+    candidates = registered(home=home, env=environ)
+    if not any(_safe_is_vault(path) for _, path in candidates):
+        candidates = list(candidates) + list(searched(home=home))
+
+    found: list[tuple[str, Path]] = []
     seen: set[Path] = set()
     for source, path in candidates:
-        path = path.resolve()
-        if path not in seen and (path / ".obsidian").is_dir():
-            seen.add(path)
-            print(f"{source}\t{path}")
-    if not seen:
-        print("no folder with a .obsidian directory found; ask the user for the vault path", file=sys.stderr)
+        resolved = _safe_resolve(path)
+        if resolved is None or resolved in seen or not _safe_is_vault(resolved):
+            continue
+        seen.add(resolved)
+        found.append((source, resolved))
+    return found
+
+
+def main(
+    argv: list[str] | None = None,
+    *,
+    home: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    _ = argv
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+    results = discover_vaults(home=home, env=env)
+    if not results:
+        print(
+            "no folder with a .obsidian directory found; ask the user for the vault path",
+            file=sys.stderr,
+        )
         return 1
+    for source, path in results:
+        print(f"{source}\t{path}")
     return 0
 
 

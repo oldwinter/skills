@@ -84,6 +84,29 @@ def check_openai_yaml(skill_file: Path, rel: Path, manual: bool | None) -> list[
     return errors
 
 
+SCRIPT_EXTS = frozenset({".py", ".cjs", ".mjs", ".js", ".sh", ".ps1"})
+
+
+def check_script_tests(skill_dir: Path, rel_dir: str) -> list[str]:
+    """Require every skill shipping code under scripts/ to also ship tests/test_*.py."""
+    scripts_dir = skill_dir / "scripts"
+    if not scripts_dir.is_dir():
+        return []
+    has_code = any(
+        p.is_file() and p.suffix.lower() in SCRIPT_EXTS
+        for p in scripts_dir.rglob("*")
+        if "__pycache__" not in p.parts
+    )
+    if not has_code:
+        return []
+    tests_dir = skill_dir / "tests"
+    if not tests_dir.is_dir() or not list(tests_dir.glob("test_*.py")):
+        return [
+            f"script-bearing skill missing tests/test_*.py: {rel_dir}/scripts"
+        ]
+    return []
+
+
 def check(repo: Path) -> list[str]:
     """Audit repo and return sorted list of contract failure messages."""
     failures: list[str] = []
@@ -108,6 +131,7 @@ def check(repo: Path) -> list[str]:
         fm = skill_repo.parse_skill_frontmatter(content, skill_dir.name, rel)
         failures.extend(fm.errors)
         failures.extend(check_openai_yaml(skill_file, rel, fm.manual))
+        failures.extend(check_script_tests(skill_dir, skill_dir.relative_to(repo).as_posix()))
 
     for path in skill_repo.iter_public_files(repo):
         content = skill_repo.read_utf8_optional(path)
