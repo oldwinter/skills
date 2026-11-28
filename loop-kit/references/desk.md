@@ -103,6 +103,7 @@ the resolved file.
 | `status` | `pending`, `approved`, `sending`, `sent`, `stale`, `dropped`. |
 | `staleReason` | Who or what moved the thread. |
 | `order` | Sort order on the page. |
+| `createdAt`, `approvedAt`, `claimedAt`, `sentAt`, `staleAt`, `droppedAt` | UTC ISO 8601 lifecycle timestamps stamped by `desk.py`. |
 | `version` | Bumped by every write; the desk page shows it. |
 
 Unknown fields survive a rewrite: `desk.py` updates the keys it owns and writes
@@ -120,8 +121,8 @@ python3 <kit-dir>/scripts/desk.py --state DIR <command> ...
   drop ID [--reason TEXT]
   note ID TEXT
   claim ID [--stale-seconds N]           # approved -> sending, atomic; exit 3 if not approved
-  sent ID --url URL
-  stale ID --reason TEXT
+  sent ID --url URL                      # sending -> sent, records permalink
+  stale ID --reason TEXT [--draft TEXT | --draft-file FILE]
   render                                 # writes <desk>/index.html
   gc [--older-than-days N]               # moves sent/dropped cards to archive/
 ```

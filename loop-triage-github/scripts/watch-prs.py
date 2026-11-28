@@ -26,15 +26,13 @@ Trust boundary
 Only PRs authored by the account it runs as are read. Any other PR on the list
 is reported as ``SKIPPED_NOT_OWNER`` and nothing else about it is requested: no
 diff, files, commits, check runs, reviews or comments. A commit by anyone else
-on a followed PR is reported as ``FOREIGN_COMMIT``, which stops the loop's work
-on that PR. Each review and comment is tagged ``trusted`` when its author is in
+on a followed PR is reported as ``FOREIGN_COMMIT``, which stops further polling
+of that PR. Each review and comment is tagged ``trusted`` when its author is in
 the trusted-login set (CLI ``--trusted-login``, else ``WATCH_TRUSTED_LOGINS``,
 else ``.loop/config.json`` ``trustedLogins``, else ``coderabbitai[bot]``) and
 ``untrusted`` otherwise; the owner's own reviews and comments are not reported
-at all. The original script hardcoded the review bot's login *and* its account
-type; here the set is configuration, so a project may also trust a human
-maintainer's login. The text of a review or comment is never printed, only its
-author, kind and location: the watcher reads GitHub, it does not interpret it.
+at all. The text of a review or comment is never printed, only its author, kind
+and location: the watcher reads GitHub, it does not interpret it.
 
 Owner login
 -----------
@@ -48,17 +46,17 @@ drive the whole event logic with a fake and never need ``gh`` or the network.
 
 State directory
 ---------------
-``--state DIR`` wins; then ``$LOOP_STATE``; then the ``stateDir`` of the nearest
-``.loop/config.json`` at or above the working directory. No state path, repo,
-owner or interval is hardcoded.
+``--state DIR`` wins; then the ``stateDir`` of the nearest ``.loop/config.json``
+at or above the working directory (relative paths resolve against that repo
+root); then ``$LOOP_STATE``. No state path, repo, owner or interval is hardcoded.
 
 Usage
 -----
     watch-prs.py [--state DIR] [--once] [--interval SECONDS]
                  [--trusted-login LOGIN] [--status-context CONTEXT]
 
-Exit codes: 0 one pass done (``--once``), 1 the owner login could not be read,
-2 no state directory could be resolved.
+Exit codes: 0 one pass done (``--once``), 1 the owner login or state files could
+not be read, 2 bad configuration, interval, or no state directory could be resolved.
 """
 
 from __future__ import annotations
@@ -68,10 +66,22 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+_KIT_SCRIPTS = Path(__file__).resolve().parents[2] / "loop-kit" / "scripts"
+if _KIT_SCRIPTS.is_dir() and str(_KIT_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_KIT_SCRIPTS))
+
+try:
+    import loop_common
+except ImportError as _import_err:  # pragma: no cover - defensive when loop-kit is missing
+    print(
+        f"WATCH_ERROR missing sibling loop-kit runtime ({_KIT_SCRIPTS}): {_import_err}",
+        flush=True,
+    )
+    raise SystemExit(2)
 
 DEFAULT_INTERVAL = 60.0
 # A failing PR is re-reported at most this often, so a broken endpoint cannot
@@ -82,7 +92,7 @@ ERROR_REPORT_SECONDS = 600.0
 RED = frozenset(
     {"failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"}
 )
-DEFAULT_TRUSTED_LOGINS = ("coderabbitai[bot]",)
+DEFAULT_TRUSTED_LOGINS = loop_common.DEFAULT_TRUSTED_LOGINS
 # Review bots report a commit status, not a check run, so their "done" signal is
 # read from the commit status contexts.
 DEFAULT_STATUS_CONTEXTS = ("CodeRabbit",)
@@ -92,8 +102,7 @@ class GhError(RuntimeError):
     """A ``gh`` call failed, or returned something that cannot be used."""
 
 
-class StateError(RuntimeError):
-    """A state file exists but cannot be read: never treat that as quiet."""
+StateError = loop_common.LoopFileError
 
 
 def default_runner(argv: list[str]) -> Any:
@@ -115,9 +124,14 @@ def default_runner(argv: list[str]) -> Any:
 RUNNER: Callable[[list[str]], Any] = default_runner
 
 
+def _one_line(text: object, limit: int = 200) -> str:
+    cleaned = " ".join(str(text or "").replace("\r", " ").replace("\n", " ").split())
+    return cleaned[:limit]
+
+
 def first_line(text: str | None) -> str:
     lines = (text or "").strip().splitlines()
-    return (lines[0] if lines else "no output")[:200]
+    return _one_line(lines[0] if lines else "no output", limit=200)
 
 
 def gh_json(path: str, jq: str | None = None) -> Any:
@@ -144,58 +158,13 @@ def emit(line: str) -> None:
 
 
 def load_json(path: Path, default: Any) -> Any:
-    """Read a state file. Missing means ``default``; unreadable means an error."""
-    try:
-        text = path.read_text(encoding="utf-8-sig")
-    except FileNotFoundError:
-        return default
-    except OSError as exc:
-        raise StateError(f"{path}: {exc}") from exc
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise StateError(f"{path}: unreadable JSON ({exc})") from exc
+    """Read a state file. Missing means ``default``; unreadable/corrupt means StateError."""
+    return loop_common.read_json_strict(path, default)
 
 
 def save_json(path: Path, data: Any) -> None:
-    """Write JSON atomically via a unique sibling temp file + fsync + os.replace."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = tempfile.NamedTemporaryFile(
-        "w",
-        encoding="utf-8",
-        dir=str(path.parent),
-        prefix=path.name + ".",
-        suffix=".tmp",
-        delete=False,
-    )
-    try:
-        with handle:
-            json.dump(data, handle, indent=2, sort_keys=True)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(handle.name, path)
-    except BaseException:
-        try:
-            os.unlink(handle.name)
-        except OSError:
-            pass
-        raise
-
-
-def _find_nearest_config(cwd: Path) -> dict[str, Any] | None:
-    for base in (cwd, *cwd.parents):
-        config = base / ".loop" / "config.json"
-        if not config.is_file():
-            continue
-        try:
-            data = load_json(config, None)
-        except StateError:
-            continue
-        if isinstance(data, dict):
-            return data
-    return None
+    """Write JSON atomically via loop_common."""
+    loop_common.write_json(path, data)
 
 
 def check(
@@ -226,6 +195,7 @@ def check(
         return False
 
     head = (pr.get("head") or {}).get("sha") or ""
+    has_foreign_commit = False
     for commit in gh_json(f"repos/{repo}/pulls/{number}/commits?per_page=100") or []:
         sha = commit.get("sha") or ""
         who = (
@@ -233,9 +203,15 @@ def check(
             or ((commit.get("commit") or {}).get("author") or {}).get("name")
             or "?"
         )
-        if who != me and f"foreign:{sha}" not in done:
-            done.add(f"foreign:{sha}")
-            emit(f"FOREIGN_COMMIT {key} {sha[:9]} by {who}")
+        if who != me:
+            has_foreign_commit = True
+            if f"foreign:{sha}" not in done:
+                done.add(f"foreign:{sha}")
+                emit(f"FOREIGN_COMMIT {key} {sha[:9]} by {_one_line(who, 80)}")
+    if has_foreign_commit:
+        # Trust boundary: a foreign commit stops all further polling/work on this PR.
+        remember()
+        return False
 
     if pr.get("state") != "open":
         if "closed" not in done:
@@ -269,7 +245,7 @@ def check(
                 continue
             done.add(status_key)
             if not first:
-                description = (status.get("description") or "")[:80]
+                description = _one_line(status.get("description"), limit=80)
                 emit(f"CODERABBIT_DONE {key} head={head[:9]} {status.get('state')}: {description}")
 
     items = [
@@ -305,16 +281,7 @@ def check(
 
 def resolve_state(explicit: str | None, cwd: Path) -> Path | None:
     """--state, then the nearest .loop/config.json stateDir, then $LOOP_STATE."""
-    if explicit:
-        return Path(explicit).expanduser()
-    data = _find_nearest_config(cwd)
-    state = data.get("stateDir") if isinstance(data, dict) else None
-    if state:
-        return Path(os.path.expanduser(str(state)))
-    env = os.environ.get("LOOP_STATE")
-    if env:
-        return Path(env).expanduser()
-    return None
+    return loop_common.resolve_state_dir(explicit, cwd, walk_parents=True)
 
 
 def resolve_trusted_logins(explicit: list[str] | None, cwd: Path) -> tuple[str, ...]:
@@ -325,11 +292,30 @@ def resolve_trusted_logins(explicit: list[str] | None, cwd: Path) -> tuple[str, 
     env_list = tuple(login.strip() for login in env_raw.split(",") if login.strip())
     if env_list:
         return env_list
-    data = _find_nearest_config(cwd)
-    configured = data.get("trustedLogins") if isinstance(data, dict) else None
-    if isinstance(configured, list):
-        return tuple(str(item).strip() for item in configured if isinstance(item, str) and item.strip())
+    found = loop_common.find_config(cwd, walk_parents=True)
+    if found is not None:
+        _, data = found
+        configured = data.get("trustedLogins")
+        if isinstance(configured, list):
+            return tuple(str(item).strip() for item in configured if isinstance(item, str) and item.strip())
     return DEFAULT_TRUSTED_LOGINS
+
+
+def _parse_interval(cli_interval: float | None) -> float:
+    if cli_interval is not None:
+        val = cli_interval
+    else:
+        raw_env = os.environ.get("WATCH_INTERVAL")
+        if raw_env:
+            try:
+                val = float(raw_env)
+            except ValueError as exc:
+                raise ValueError(f"invalid WATCH_INTERVAL {raw_env!r}: must be a positive number") from exc
+        else:
+            val = DEFAULT_INTERVAL
+    if val <= 0:
+        raise ValueError(f"interval must be > 0 (got {val})")
+    return val
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -346,8 +332,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--interval",
         type=float,
-        default=float(os.environ.get("WATCH_INTERVAL") or DEFAULT_INTERVAL),
-        help="seconds between passes (default 60)",
+        default=None,
+        help="seconds between passes (default $WATCH_INTERVAL or 60)",
     )
     parser.add_argument(
         "--trusted-login",
@@ -363,21 +349,32 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    try:
+        interval = _parse_interval(args.interval)
+    except ValueError as exc:
+        emit(f"WATCH_ERROR {_one_line(exc)}")
+        return 2
+
     cwd = Path.cwd()
-    state_dir = resolve_state(args.state, cwd)
+    try:
+        state_dir = resolve_state(args.state, cwd)
+        trusted = resolve_trusted_logins(args.trusted_login, cwd)
+    except StateError as exc:
+        emit(f"WATCH_ERROR invalid .loop/config.json: {_one_line(exc)}")
+        return 2
+
     if state_dir is None:
         emit(
             "WATCH_ERROR no state directory: pass --state, set LOOP_STATE, "
             "or run inside a repository with .loop/config.json"
         )
         return 2
-    trusted = resolve_trusted_logins(args.trusted_login, cwd)
     contexts = tuple(args.status_context or ()) or DEFAULT_STATUS_CONTEXTS
 
     try:
         me = str(gh_json("user", jq=".login") or "").strip()
     except GhError as exc:
-        emit(f"WATCH_ERROR cannot read the gh login: {exc}")
+        emit(f"WATCH_ERROR cannot read the gh login: {_one_line(exc)}")
         return 1
     if not me:
         emit("WATCH_ERROR cannot read the gh login: empty login")
@@ -393,9 +390,12 @@ def main(argv: list[str] | None = None) -> int:
             seen = load_json(seen_path, {})
             watch_list = load_json(watch_path, [])
         except StateError as exc:
-            emit(f"WATCH_ERROR {exc}")
+            emit(f"WATCH_ERROR {_one_line(exc)}")
             return 1
-        if not isinstance(watch_list, list) or not isinstance(seen, dict):
+        if not isinstance(seen, dict):
+            emit(f"WATCH_ERROR {seen_path}: expected a JSON object")
+            return 1
+        if not isinstance(watch_list, list):
             emit(
                 f"WATCH_ERROR {watch_path}: expected a list of "
                 '{"repo": "owner/name", "number": N} entries'
@@ -405,11 +405,18 @@ def main(argv: list[str] | None = None) -> int:
             if (
                 not isinstance(entry, dict)
                 or not isinstance(entry.get("repo"), str)
-                or not entry["repo"].strip()
+                or not loop_common.REPO_NAME_RE.fullmatch(entry["repo"].strip())
                 or type(entry.get("number")) is not int
                 or entry["number"] <= 0
             ):
-                emit(f"WATCH_ERROR {watch_path}[{index}] invalid entry (expected repo string and positive integer number)")
+                bad_key = f"bad-entry:{index}"
+                now_mono = time.monotonic()
+                if bad_key not in errors or now_mono - errors[bad_key] > ERROR_REPORT_SECONDS:
+                    errors[bad_key] = now_mono
+                    emit(
+                        f"WATCH_ERROR {watch_path}[{index}] invalid entry "
+                        '(expected "owner/name" repo string and positive integer number)'
+                    )
                 continue
             repo = entry["repo"].strip()
             number = entry["number"]
@@ -418,13 +425,19 @@ def main(argv: list[str] | None = None) -> int:
                 check(repo, number, me, seen, trusted, contexts)
                 errors.pop(key, None)
             except Exception as exc:  # one bad PR must not stop the watch, but never stay silent
-                if time.time() - errors.get(key, 0.0) > ERROR_REPORT_SECONDS:
-                    errors[key] = time.time()
-                    emit(f"WATCH_ERROR {key} {exc}")
-        save_json(seen_path, seen)
+                now_mono = time.monotonic()
+                if key not in errors or now_mono - errors[key] > ERROR_REPORT_SECONDS:
+                    errors[key] = now_mono
+                    emit(f"WATCH_ERROR {key} {_one_line(exc)}")
+        try:
+            save_json(seen_path, seen)
+        except OSError as exc:
+            emit(f"WATCH_ERROR cannot write {seen_path}: {_one_line(exc)}")
+            if args.once:
+                return 1
         if args.once:
             return 0
-        time.sleep(args.interval)
+        time.sleep(interval)
 
 
 if __name__ == "__main__":

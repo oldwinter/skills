@@ -559,16 +559,18 @@ class UnitTests(unittest.TestCase):
             "ssh://git@github.com/owner/myapp.git",
         ):
             self.assertEqual(loopkit.parse_remote(url), "owner/myapp", url)
-        for url in ("", "not a url", "https://github.com/owner", "D:/repos/myapp", "C:\\repos\\myapp"):
+        for url in ("", "not a url", "https://github.com/owner", "D:/repos/myapp", "C:\\repos\\myapp", "/tmp/myapp", "../myapp"):
             self.assertIsNone(loopkit.parse_remote(url), url)
 
     def test_cron_for_interval(self) -> None:
         self.assertEqual(loopkit.cron_for_interval("5m"), "*/5 * * * *")
         self.assertEqual(loopkit.cron_for_interval("30m"), "*/30 * * * *")
-        self.assertEqual(loopkit.cron_for_interval("60m"), "0 */1 * * *")
+        self.assertEqual(loopkit.cron_for_interval("60m"), "0 * * * *")
+        self.assertEqual(loopkit.cron_for_interval("1h"), "0 * * * *")
         self.assertEqual(loopkit.cron_for_interval("2h"), "0 */2 * * *")
         self.assertEqual(loopkit.cron_for_interval("24h"), "0 3 * * *")
         self.assertEqual(loopkit.cron_for_interval("2d"), "0 3 */2 * *")
+        self.assertIn("non-cron interval", loopkit.cron_for_interval("40d"))
         self.assertIn("unknown interval", loopkit.cron_for_interval("0m"))
         self.assertIn("unknown interval", loopkit.cron_for_interval("0h"))
         self.assertIn("non-cron interval", loopkit.cron_for_interval("90m"))
@@ -583,7 +585,28 @@ class UnitTests(unittest.TestCase):
             self.assertFalse(result["ok"])
             self.assertTrue(path.exists())
 
-    def test_doctor_rejects_state_dir_inside_repo_and_lock_json(self) -> None:
+    def test_lock_token_guards_release_and_missing_acquired_at_uses_mtime(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            first = lockfile.acquire(state, "tok", stale_seconds=60)
+            self.assertTrue(first["ok"])
+            wrong = lockfile.release(state, "tok", token="wrong-token")
+            self.assertFalse(wrong["ok"])
+            self.assertIn("another owner", wrong["reason"])
+            right = lockfile.release(state, "tok", token=first["token"])
+            self.assertTrue(right["ok"])
+
+            # A JSON lock with missing acquiredAt and old mtime must become stale instead of wedging
+            path = lockfile.lock_path(state, "corrupt-ts")
+            path.write_text(json.dumps({"name": "corrupt-ts"}), encoding="utf-8")
+            import os as _os
+
+            old = 1_500_000_000
+            _os.utime(path, (old, old))
+            st = lockfile.lock_state(state, "corrupt-ts", stale_seconds=60)
+            self.assertTrue(st["stale"])
+
+    def test_init_and_doctor_reject_state_dir_inside_repo_and_lock_requires_config(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             repo = root / "app"
@@ -594,33 +617,78 @@ class UnitTests(unittest.TestCase):
             real_gh = loopkit.run_gh
             loopkit.run_gh = fake_gh()
             try:
-                run_loopkit(
+                # init must refuse an in-repo --state-dir before writing any files
+                code, _, err = run_loopkit(
                     "--repo-root", str(repo), "init",
                     "--repo", "owner/app",
                     "--state-dir", str(inside_state),
                     "--suite-root", str(suite),
                 )
-                # Remove any desk directory created by init so doctor's read-only guard is proven
-                if (inside_state / "desk").exists():
-                    shutil.rmtree(inside_state / "desk")
+                self.assertEqual(code, 2)
+                self.assertIn("must live outside", err)
+                self.assertFalse((repo / ".loop" / "config.json").exists())
+                self.assertFalse(inside_state.exists())
+
+                # lock without config (and without LOOP_STATE) fails with exit 2 instead of writing to ~/.local/state
+                import os as _os
+
+                prev_env = _os.environ.pop("LOOP_STATE", None)
+                try:
+                    code, _, err = run_loopkit(
+                        "--repo-root", str(repo), "lock", "acquire", "--name", "triage-github"
+                    )
+                    self.assertEqual(code, 2)
+                    self.assertIn("no state directory", err)
+                finally:
+                    if prev_env is not None:
+                        _os.environ["LOOP_STATE"] = prev_env
+
+                # A hand-edited config pointing stateDir inside the repo must fail doctor without creating desk/
+                (repo / ".loop").mkdir(parents=True, exist_ok=True)
+                (repo / ".loop" / "config.json").write_text(
+                    json.dumps({"repo": "owner/app", "stateDir": str(inside_state)}), encoding="utf-8"
+                )
                 code, out, _ = run_loopkit("--repo-root", str(repo), "doctor", "--suite-root", str(suite))
                 self.assertEqual(code, 1)
                 self.assertIn("must live outside", out)
                 self.assertIn("SKIP desk renders", out)
                 self.assertFalse((inside_state / "desk").exists())
 
+                # Reversed AGENTS.md markers must FAIL doctor
+                (repo / "AGENTS.md").write_text(
+                    f"{loopkit.BLOCK_END}\nstuff\n{loopkit.BLOCK_BEGIN}\n", encoding="utf-8"
+                )
+                code, out, _ = run_loopkit("--repo-root", str(repo), "doctor", "--suite-root", str(suite))
+                self.assertEqual(code, 1)
+                self.assertIn("FAIL AGENTS.md block", out)
+
+                # Valid external stateDir supports lock --json
+                ext_state = root / "ext-state"
                 code, out, _ = run_loopkit(
-                    "--repo-root", str(repo), "lock", "acquire", "--name", "triage-github", "--json"
+                    "--repo-root", str(repo), "lock", "acquire",
+                    "--state", str(ext_state), "--name", "triage-github", "--json",
                 )
                 self.assertEqual(code, 0)
                 self.assertTrue(json.loads(out)["ok"])
                 code, out, _ = run_loopkit(
-                    "--repo-root", str(repo), "lock", "release", "--name", "triage-github", "--json"
+                    "--repo-root", str(repo), "lock", "release",
+                    "--state", str(ext_state), "--name", "triage-github", "--json",
                 )
                 self.assertEqual(code, 0)
                 self.assertTrue(json.loads(out)["ok"])
             finally:
                 loopkit.run_gh = real_gh
+
+    def test_resolve_config_populates_all_defaults_and_relative_state_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / "app"
+            repo.mkdir()
+            resolved = loopkit.resolve_config({"repo": "owner/app", "stateDir": "../app-state"}, repo)
+            self.assertEqual(resolved["windowDays"], 3)
+            self.assertEqual(resolved["trustedLogins"], ["coderabbitai[bot]"])
+            self.assertEqual(resolved["lessonsPath"], "LESSONS.md")
+            self.assertEqual(Path(resolved["stateDir"]), (root / "app-state").resolve())
 
     def test_scheduler_lines_skip_disabled_loops(self) -> None:
         config = {"loops": {"triage-github": {"interval": "30m", "enabled": True}, "watch-social": {"interval": "60m", "enabled": False}}}

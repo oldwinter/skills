@@ -279,6 +279,71 @@ class HumanGateTests(DeskTestCase):
         code, _, err = self.desk_args("sent", "123", "--url", "https://example.invalid/1")
         self.assertEqual(code, 3)
         self.assertIn("not sending", err)
+        # An approved-but-unclaimed card must also be refused by sent
+        self.desk_args("approve", "123")
+        code, _, err = self.desk_args("sent", "123", "--url", "https://example.invalid/1")
+        self.assertEqual(code, 3)
+        self.assertIn("not sending", err)
+
+    def test_put_preserves_maintainer_note_and_unknown_fields_on_pending_card(self) -> None:
+        self.put(card("123", customMeta={"k": 1}))
+        self.desk_args("note", "123", "keep it brief")
+        code, _, err = self.put(card("123", draft="shorter draft"))
+        self.assertEqual(code, 0, err)
+        stored = self.read("123")
+        self.assertEqual(stored["draft"], "shorter draft")
+        self.assertEqual(stored["note"], "keep it brief")
+        self.assertEqual(stored["customMeta"], {"k": 1})
+
+    def test_put_rejects_colliding_sanitized_ids_in_batch(self) -> None:
+        code, _, err = self.put([card("foo/1"), card("foo-1")])
+        self.assertEqual(code, 2)
+        self.assertIn("collide on filename", err)
+
+    def test_stale_with_draft_rewrites_draft_and_clears_edited(self) -> None:
+        self.put(card("123", createdAt="2026-01-01T00:00:00Z"))
+        edited = self.desk / "e.md"
+        edited.write_text("old edit", encoding="utf-8")
+        self.desk_args("approve", "123", "--edited-file", str(edited))
+        code, _, err = self.desk_args("stale", "123", "--reason", "new comment", "--draft", "fresh reply")
+        self.assertEqual(code, 0, err)
+        stored = self.read("123")
+        self.assertEqual(stored["status"], "stale")
+        self.assertEqual(stored["draft"], "fresh reply")
+        self.assertIsNone(stored["edited"])
+        self.assertNotEqual(stored["createdAt"], "2026-01-01T00:00:00Z")
+
+    def test_negative_gc_days_and_stale_seconds_rejected(self) -> None:
+        self.put(card("123"))
+        self.desk_args("approve", "123")
+        self.assertEqual(self.desk_args("claim", "123", "--stale-seconds", "-1")[0], 2)
+        self.assertEqual(self.desk_args("gc", "--older-than-days", "-1")[0], 2)
+
+    def test_render_displays_send_with_then_head_sha_edited_and_unknown_status(self) -> None:
+        self.put(
+            card(
+                "pr-9",
+                kind="pr",
+                verdict="merge",
+                sendWith="fix-pr",
+                then="merge",
+                headSha="abcdef1234567890",
+                edited="maintainer edited text",
+            )
+        )
+        # Write a hand-edited card with an unknown status to verify render doesn't silently hide it
+        (self.desk / "odd.json").write_text(
+            json.dumps({"id": "odd", "status": "custom-weird", "draft": "visible"}), encoding="utf-8"
+        )
+        code, _, err = self.desk_args("render")
+        self.assertEqual(code, 0, err)
+        page = (self.desk / "index.html").read_text(encoding="utf-8")
+        self.assertIn("fix-pr", page)
+        self.assertIn("then:merge", page)
+        self.assertIn("head abcdef123456", page)
+        self.assertIn("edited draft", page)
+        self.assertIn("Other (custom-weird)", page)
+        self.assertIn("visible", page)
 
 
 class StaleAndDropTests(DeskTestCase):

@@ -20,7 +20,7 @@ Nothing here is specific to one repository: no fixed owner, branch, path, interv
 
 Stop before doing anything else when one of these does not hold, and say which one:
 
-1. `.loop/config.json` exists and parses. Missing means loop-kit was never initialised: tell the user to run `loop-kit` and stop.
+1. `.loop/config.json` exists and parses. Missing means loop-kit was never initialised: tell the user to run `loop-kit` and stop. If `loops["nightly-review"].enabled` is `false`, a manual invocation may still run one tick, and the report notes that the loop is disabled for scheduling.
 2. `gh` is on `PATH` and authenticated: `OWNER=$(gh api user --jq .login)`. Compare logins from the API, never by a name in text.
 3. `lessonsPath` and `rulesPath` exist and are read before anything is decided: they change while the loop runs. `loopkit.py init` writes both; a missing one is a `loopkit.py doctor` failure to report, not a file to invent.
 4. The tick lock is held: `python3 <kit-dir>/scripts/loopkit.py --repo-root <project> lock acquire --name nightly-review`. Exit 3 means another tick is live: stop.

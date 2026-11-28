@@ -43,7 +43,7 @@ repository.
    user wants something other than the default.
 3. Read the doctor rows init printed and resolve every `FAIL` before the user
    arms a scheduler.
-4. Show the user the three scheduler lines init printed and the command that
+4. Show the user the scheduler lines init printed and the command that
    installs the sibling skills that are missing. Arming a scheduler is the
    user's call.
 
