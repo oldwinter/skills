@@ -46,16 +46,19 @@ class CountWordsTests(unittest.TestCase):
             (root / "chapter-01.md").write_text("\ufeff甲乙丙\n", encoding="utf-8")
             (root / "chapter-02.txt").write_text("丁戊\n", encoding="utf-8")
             (root / "bible.md").write_text("故事圣经元数据", encoding="utf-8")
+            (root / "chapter-contracts.md").write_text("章节合同", encoding="utf-8")
+            (root / "notes.md").write_text("草稿笔记", encoding="utf-8")
             (root / "cover.png").write_bytes(b"not text")
             (root / ".git").mkdir()
             (root / ".git" / "notes.md").write_text("ignored", encoding="utf-8")
             (root / "node_modules").mkdir()
             (root / "node_modules" / "pkg.md").write_text("ignored", encoding="utf-8")
 
+            # Directory scan skips bible.md & chapter-contracts.md by default; --exclude skips extras
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 code = count_words.main(
-                    ["--json", "--exclude", "bible.md", str(root), str(root / "chapter-01.md")]
+                    ["--json", "--exclude", "notes.md", str(root), str(root / "chapter-01.md")]
                 )
             self.assertEqual(code, 0)
             report = json.loads(buf.getvalue())
@@ -63,6 +66,22 @@ class CountWordsTests(unittest.TestCase):
             self.assertEqual(report["total"]["cjk_chars"], 5)
             self.assertEqual(report["total"]["non_space_chars"], 5)  # BOM stripped
             self.assertEqual(report["total"]["lines"], 2)
+
+            # --include-planning counts bible.md and chapter-contracts.md when requested
+            buf_inc = io.StringIO()
+            with contextlib.redirect_stdout(buf_inc):
+                code_inc = count_words.main(
+                    ["--json", "--include-planning", "--exclude", "notes.md", str(root)]
+                )
+            self.assertEqual(code_inc, 0)
+            self.assertEqual(json.loads(buf_inc.getvalue())["total"]["files"], 4)
+
+            # Explicitly passing bible.md as a file argument still counts it
+            buf_explicit = io.StringIO()
+            with contextlib.redirect_stdout(buf_explicit):
+                code_exp = count_words.main(["--json", str(root / "bible.md")])
+            self.assertEqual(code_exp, 0)
+            self.assertEqual(json.loads(buf_explicit.getvalue())["total"]["cjk_chars"], 7)
 
     def test_skip_dirs_does_not_reject_ancestor_directory_name(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

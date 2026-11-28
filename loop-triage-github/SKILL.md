@@ -68,7 +68,7 @@ The watcher only sees GitHub; an approval on the desk is noticed by a second, li
 
 ### The watcher
 
-[watch-prs.py](scripts/watch-prs.py) turns GitHub activity into wake-ups. It prints one line per event and flushes it, so a harness that watches its output can start a tick the moment something happens instead of waiting for the schedule. Run it as that long-running watch — background job, monitor, service — with `--state` or `$LOOP_STATE` pointing at `$STATE`; `--once` does a single pass for a manual check.
+[watch-prs.py](scripts/watch-prs.py) turns GitHub activity into wake-ups. It prints one line per event and flushes it, so a harness that watches its output can start a tick the moment something happens instead of waiting for the schedule. Run it as that long-running watch — background job, monitor, service — with `--state`, else the nearest `.loop/config.json` `stateDir`, else `$LOOP_STATE` pointing at `$STATE`; `--once` does a single pass for a manual check.
 
 - Its events: `CI_DONE`, `CODERABBIT_DONE`, `REVIEW`, `REVIEW_COMMENT`, `COMMENT` (each tagged `trusted` or `untrusted`), `FOREIGN_COMMIT`, `CLOSED`, `SKIPPED_NOT_OWNER` and `WATCH_ERROR`. Handle each by running the relevant step below for that PR only.
 - A red CI run or a new review is worth a notification to the maintainer.

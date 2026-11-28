@@ -101,6 +101,7 @@ def diagnose(
         for source in spec["sources"]:
             source_hash.update(source.encode())
             source_hash.update((resolved_root / source).read_bytes())
+        ignored_hints = set(spec.get("ignored_tool_hints") or ())
         for profile in profiles:
             if profile not in spec["profiles"]:
                 raise CatalogError(f"Unknown profile for {name}: {profile}")
@@ -110,7 +111,7 @@ def diagnose(
                 requirements.append({"status": requirement_status(alternatives), "any_of": alternatives})
             states = {r["status"] for r in requirements}
             status = "blocked" if "blocked" in states else "unverified" if "unverified" in states else "verified"
-            candidates = sorted(hints.keys() - declared)
+            candidates = sorted(hints.keys() - declared - ignored_hints)
             if candidates and status == "verified":
                 status = "unverified"
             rows.append({

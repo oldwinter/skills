@@ -13,7 +13,7 @@ This repo owns reusable Skill implementations only. Device inventory, consumer e
 
 ## Skill rules
 
-- Keep every skill usable outside this owner's machines: no credentials, private sessions, personal memory, private hostnames, or hardcoded device paths; use placeholders or public interfaces in examples.
+- Keep every skill usable outside this owner's machines: no credentials, private sessions, personal memory, private hostnames, or hardcoded device paths; use placeholders or public interfaces in examples. Exception: `oldwinter-mode` is an intentionally personal, user-invoked persona skill that references the owner's private control-plane workflows (`general-tasks`, `magpie`) without credentials or hardcoded device paths.
 - `SKILL.md` frontmatter is parsed by scripts: `---` delimited, `name:` and `description:` as single-line scalars (no `>` block scalars), no angle brackets in `description`. A description containing `: ` must be quoted: an unquoted one is invalid YAML, and the install CLI skips that skill silently, so the install looks like it worked while the skill is missing.
 - `agents/openai.yaml`, when present, advertises the display name, default prompt, and implicit-invocation policy to harnesses that read it. The checker validates it when present: `interface.display_name` / `interface.short_description` / `interface.default_prompt` (which must invoke `$<skill-name>`) and a boolean `policy.allow_implicit_invocation` that must agree with the SKILL.md marker (see Skill invocation).
 

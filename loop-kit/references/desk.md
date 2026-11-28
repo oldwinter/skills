@@ -119,7 +119,7 @@ python3 <kit-dir>/scripts/desk.py --state DIR <command> ...
   approve ID [--edited-file FILE] [--note TEXT]
   drop ID [--reason TEXT]
   note ID TEXT
-  claim ID [--stale-seconds N]           # approved|stale -> sending, atomic; exit 3 if not claimable
+  claim ID [--stale-seconds N]           # approved -> sending, atomic; exit 3 if not approved
   sent ID --url URL
   stale ID --reason TEXT
   render                                 # writes <desk>/index.html

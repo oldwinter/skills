@@ -15,6 +15,8 @@ KNOWN_TOOLS = frozenset({
     "npm", "npx", "uv", "just", "jq", "curl", "agent-browser", "orca",
 })
 CAPABILITY_KEYS = frozenset({"tools", "permission", "owner", "remediation", "probe", "approval", "runtime"})
+SKILL_REQUIRED_KEYS = frozenset({"sources", "profiles"})
+SKILL_ALLOWED_KEYS = SKILL_REQUIRED_KEYS | frozenset({"ignored_tool_hints"})
 
 
 class CatalogError(ValueError):
@@ -120,8 +122,19 @@ def load_catalog(root: Path, path: Path, discovered: dict[str, Path]) -> dict:
         )
 
     for name, spec in skills.items():
-        if not isinstance(spec, dict) or set(spec) != {"sources", "profiles"} or not isinstance(spec["profiles"], dict) or not spec["profiles"]:
+        if (
+            not isinstance(spec, dict)
+            or not (SKILL_REQUIRED_KEYS <= set(spec) <= SKILL_ALLOWED_KEYS)
+            or not isinstance(spec["profiles"], dict)
+            or not spec["profiles"]
+        ):
             raise CatalogError(f"Invalid skill declaration: {name}")
+        if "ignored_tool_hints" in spec:
+            ignored = spec["ignored_tool_hints"]
+            if not isinstance(ignored, list) or any(
+                not isinstance(tool, str) or not NAME.fullmatch(tool) for tool in ignored
+            ):
+                raise CatalogError(f"Invalid ignored_tool_hints: {name}")
         if not isinstance(spec["sources"], list) or not spec["sources"]:
             raise CatalogError(f"Missing evidence sources: {name}")
         entrypoint = (discovered[name].resolve() / "SKILL.md").relative_to(resolved_root).as_posix()

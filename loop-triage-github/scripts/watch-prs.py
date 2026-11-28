@@ -304,16 +304,16 @@ def check(
 
 
 def resolve_state(explicit: str | None, cwd: Path) -> Path | None:
-    """--state, then $LOOP_STATE, then the nearest .loop/config.json stateDir."""
+    """--state, then the nearest .loop/config.json stateDir, then $LOOP_STATE."""
     if explicit:
         return Path(explicit).expanduser()
-    env = os.environ.get("LOOP_STATE")
-    if env:
-        return Path(env).expanduser()
     data = _find_nearest_config(cwd)
     state = data.get("stateDir") if isinstance(data, dict) else None
     if state:
         return Path(os.path.expanduser(str(state)))
+    env = os.environ.get("LOOP_STATE")
+    if env:
+        return Path(env).expanduser()
     return None
 
 
@@ -337,7 +337,11 @@ def main(argv: list[str] | None = None) -> int:
         prog="watch-prs.py",
         description="Print one line per event on the followed pull requests.",
     )
-    parser.add_argument("--state", default=None, help="state directory (default: $LOOP_STATE)")
+    parser.add_argument(
+        "--state",
+        default=None,
+        help="state directory (default: .loop/config.json stateDir, else $LOOP_STATE)",
+    )
     parser.add_argument("--once", action="store_true", help="do one pass and exit")
     parser.add_argument(
         "--interval",

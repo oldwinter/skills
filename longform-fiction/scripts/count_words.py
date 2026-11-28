@@ -19,6 +19,7 @@ CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af
 LATIN = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:['\u2019-][A-Za-zÀ-ÖØ-öø-ÿ0-9]+)*")
 SUFFIXES = frozenset({".md", ".markdown", ".txt"})
 SKIP_DIRS = frozenset({"node_modules", ".git", "__pycache__"})
+DEFAULT_DIR_EXCLUDES = frozenset({"bible.md", "chapter-contracts.md"})
 
 
 def count_text(text: str) -> dict[str, int]:
@@ -47,11 +48,17 @@ def _is_excluded(path: Path, root: Path | None, excludes: frozenset[str]) -> boo
     return False
 
 
-def manuscript_files(path: Path, *, excludes: frozenset[str] = frozenset()) -> list[Path]:
+def manuscript_files(
+    path: Path,
+    *,
+    excludes: frozenset[str] = frozenset(),
+    include_planning: bool = False,
+) -> list[Path]:
     if path.is_file():
         return [] if _is_excluded(path, None, excludes) else [path]
     if not path.is_dir():
         raise OSError(f"not a file or directory: {path}")
+    dir_excludes = excludes if include_planning else (excludes | DEFAULT_DIR_EXCLUDES)
     found: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(path):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
@@ -60,7 +67,7 @@ def manuscript_files(path: Path, *, excludes: frozenset[str] = frozenset()) -> l
             item = here / filename
             if item.suffix.lower() not in SUFFIXES:
                 continue
-            if _is_excluded(item, path, excludes):
+            if _is_excluded(item, path, dir_excludes):
                 continue
             found.append(item)
     return found
@@ -79,7 +86,12 @@ def main(argv: list[str] | None = None) -> int:
         "--exclude",
         action="append",
         default=[],
-        help="filename or relative POSIX path to skip (repeatable, e.g. --exclude bible.md)",
+        help="filename or relative POSIX path to skip (repeatable, e.g. --exclude notes.md)",
+    )
+    parser.add_argument(
+        "--include-planning",
+        action="store_true",
+        help="include bible.md and chapter-contracts.md when scanning directories",
     )
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
@@ -89,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     seen: set[Path] = set()
     for raw in args.paths:
         try:
-            files = manuscript_files(raw, excludes=excludes)
+            files = manuscript_files(raw, excludes=excludes, include_planning=args.include_planning)
         except OSError as exc:
             print(f"count_words: {exc}", file=sys.stderr)
             return 2

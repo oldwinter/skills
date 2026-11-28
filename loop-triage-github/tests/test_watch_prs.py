@@ -439,13 +439,18 @@ class WatchPrsTest(unittest.TestCase):
     def test_state_defaults_to_loop_state_env(self) -> None:
         self.watch()
         self.install(self.base_routes())
+        empty = Path(self.tmp.name) / "no-config"
+        empty.mkdir()
         previous = os.environ.get("LOOP_STATE")
+        previous_cwd = Path.cwd()
         os.environ["LOOP_STATE"] = str(self.state)
         try:
+            os.chdir(empty)
             buffer = io.StringIO()
             with redirect_stdout(buffer):
                 code = watch_prs.main(["--once"])
         finally:
+            os.chdir(previous_cwd)
             if previous is None:
                 os.environ.pop("LOOP_STATE", None)
             else:
@@ -453,18 +458,24 @@ class WatchPrsTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue((self.state / "watch-seen.json").is_file())
 
-    def test_resolve_state_reads_the_nearest_loop_config(self) -> None:
+    def test_resolve_state_prefers_nearest_loop_config_over_env(self) -> None:
         project = Path(self.tmp.name) / "project"
         (project / "sub").mkdir(parents=True)
         (project / ".loop").mkdir()
         (project / ".loop" / "config.json").write_text(
             json.dumps({"stateDir": str(self.state)}), encoding="utf-8"
         )
-        previous_state = os.environ.pop("LOOP_STATE", None)
+        other = Path(self.tmp.name) / "ambient-state"
+        previous_state = os.environ.get("LOOP_STATE")
+        os.environ["LOOP_STATE"] = str(other)
         try:
+            # Matches desk.py: --state > .loop/config.json stateDir > $LOOP_STATE
             self.assertEqual(watch_prs.resolve_state(None, project / "sub"), self.state)
+            self.assertEqual(watch_prs.resolve_state(str(other), project / "sub"), other)
         finally:
-            if previous_state is not None:
+            if previous_state is None:
+                os.environ.pop("LOOP_STATE", None)
+            else:
                 os.environ["LOOP_STATE"] = previous_state
 
     def test_gh_json_surfaces_the_first_stderr_line(self) -> None:

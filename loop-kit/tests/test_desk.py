@@ -296,10 +296,17 @@ class StaleAndDropTests(DeskTestCase):
         self.assertEqual(code, 0, err)
         self.assertIsNone(self.read("123")["staleReason"])
 
-    def test_a_stale_card_can_be_claimed_again(self) -> None:
+    def test_a_stale_card_must_be_reapproved_before_claim(self) -> None:
         self.put(card("123"))
         self.desk_args("approve", "123")
         self.desk_args("stale", "123", "--reason", "thread moved")
+        code, _, err = self.desk_args("claim", "123")
+        self.assertEqual(code, 3)
+        self.assertIn("not approved", err)
+        self.assertEqual(self.read("123")["status"], "stale")
+
+        code, _, err = self.desk_args("approve", "123")
+        self.assertEqual(code, 0, err)
         code, _, err = self.desk_args("claim", "123")
         self.assertEqual(code, 0, err)
         self.assertEqual(self.read("123")["status"], "sending")

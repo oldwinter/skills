@@ -33,7 +33,7 @@ EXIT_STATE = 3
 STATUSES = ("pending", "approved", "sending", "sent", "stale", "dropped")
 HUMAN_STATUSES = ("pending", "stale")
 LOCKED_BY_PUT = ("approved", "sending", "sent")
-CLAIMABLE = ("approved", "stale")
+CLAIMABLE = ("approved",)
 STALEABLE = ("approved", "sending")
 KINDS = ("issue", "pr", "social")
 VERDICTS = ("reply", "close", "merge", "request-changes", "retitle")
@@ -352,7 +352,7 @@ def cmd_note(desk: Path, args: argparse.Namespace) -> int:
 
 
 def cmd_claim(desk: Path, args: argparse.Namespace) -> int:
-    """approved|stale -> sending, atomically.
+    """approved -> sending, atomically.
 
     The card is re-read inside an exclusive lock so two ticks cannot both claim
     it, and a second claim of a card already ``sending`` is refused.

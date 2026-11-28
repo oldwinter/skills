@@ -186,8 +186,9 @@ Then advance the cursor and release the lock.
 
 - Only a human moves `pending` or `stale` to `approved` (or to `dropped`).
 - Only a loop moves `approved` to `sending` and then to `sent` or `stale`.
-- `claim` refuses anything that is not `approved` or `stale`, and refuses a
-  second claim: two ticks cannot both post the same card.
+- `claim` refuses anything that is not `approved` (including `stale`, which must
+  be re-approved by a human first), and refuses a second claim: two ticks cannot
+  both post the same card.
 - `sending` at tick start means a previous tick died mid-send.
 - `edited` non-null replaces `draft` when posting. A difference between `draft`
   and `edited`, and any non-empty `note`, is maintainer feedback; the nightly

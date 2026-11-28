@@ -43,22 +43,22 @@ Decisions made during systematic architectural entropy reduction on branch `oldw
 - **Decision**: Extract cohesive internal modules under `agent-autoresearch/scripts/autoresearch_lib/` behind the existing `agent-autoresearch/scripts/autoresearch.py` CLI entrypoint (re-exporting public helpers used by tests). Keep smaller single-file skill scripts (`ci_audit.py`, `count_words.py`, `check_canvas.py`, `find_vaults.py`, `deck-style-gallery/scripts/*`) as single files per the Deletion Test.
 - **Consequences**: Matches `skills-doctor/scripts/doctor.py` + `skills_doctor/`, remains 100% self-contained on `npx skills add`, and enables fast targeted unit tests alongside git end-to-end tests.
 
-## ADR-006: Reply Desk State-Transition Hardening (Close Bypass Without Breaking Tested Contract)
+## ADR-006: Reply Desk State-Transition Hardening (Human Re-Approval Required for Stale Cards)
 
-- **Status**: Accepted (partial; see Pending Product Decision P-02)
-- **Context**: `loop-kit/scripts/desk.py` allowed `cmd_stale` on `pending` and `dropped` cards while `CLAIMABLE = ("approved", "stale")` let `claim` transition `stale` directly to `sending`, creating a `pending -> stale -> claim -> sending` bypass of human approval.
-- **Decision**: Restrict `cmd_stale` to `("approved", "sending")` (matching the state diagram in `loop-kit/references/send-protocol.md`), immediately closing the unapproved bypass while preserving the currently tested `approved -> stale -> claim` transition until the owner resolves P-02.
+- **Status**: Accepted (completed with P-02 approval)
+- **Context**: `loop-kit/scripts/desk.py` previously allowed `cmd_stale` on `pending`/`dropped` cards and allowed `claim` on `stale` cards without human re-approval.
+- **Decision**: Restrict `cmd_stale` to `("approved", "sending")` and `CLAIMABLE` to `("approved",)` so a moved thread or failed send (`stale`) must always be re-approved by a human before any tick can `claim` and post it.
 
 ---
 
-## Pending Product Decisions (待确认)
+## Resolved Product Decisions (Approved 2026-11-28)
 
-Items intentionally NOT unilaterally changed because they involve product semantics, owner-repo policy, or breaking changes to explicitly tested contracts:
+All five product decisions originally held as `待确认` were approved by the owner and implemented:
 
-| ID | Area | Tension / Options | Recommendation |
-| --- | --- | --- | --- |
-| **P-01** | `oldwinter-mode/SKILL.md` portability vs `AGENTS.md` | `oldwinter-mode` (restored at `e9a19f5`) intentionally references private `general-tasks` paths, `astra-orchestrator`, `Astra`/`Luna`, `just sync-safe`, and `magpie library`, which conflicts with `AGENTS.md`'s generic-portability wording. | Explicitly document `oldwinter-mode` as a personal-persona skill exception in `AGENTS.md` (or move personal pointers out if meant for external consumers). |
-| **P-02** | `loop-kit/scripts/desk.py` `CLAIMABLE = ("approved", "stale")` | `desk.md:135`, `send-protocol.md:190`, and `test_desk.py:299` explicitly allow claiming `stale` cards without re-approval, whereas `desk.py:5-6`, `desk.md:173`, and `send-protocol.md:188-189` state only `approved` cards may be claimed and a human must re-approve `stale` cards. | Restrict `CLAIMABLE` to `("approved",)` so a moved thread always requires human re-approval before sending, and update `test_desk.py:299` + docs to match. |
-| **P-03** | `skills-doctor` `undeclared_tool_hints` downgrading `verified` to `unverified` | `skills-doctor/scripts/skills_doctor/cli.py:98-100` downgrades a curated skill from `verified` (exit 0) to `unverified` (exit 3) whenever prose mentions a known tool in inline code not declared in the catalog, while `diagnostic-contract.md:72-74` notes hints have false positives and the strict catalog schema has no `ignored_tool_hints` field. | Add an optional `ignored_tool_hints` list (or keep hints advisory-only for curated profiles) after confirming desired strictness for exit 0. |
-| **P-04** | `loop-triage-github/scripts/watch-prs.py` `$LOOP_STATE` vs `.loop/config.json` precedence | `desk.py:105-119` resolves `--state > .loop/config.json > $LOOP_STATE`, while `watch-prs.py:269-287` documents and tests `--state > $LOOP_STATE > .loop/config.json`. Setting `$LOOP_STATE` globally can point the two tools at different directories. | Align `watch-prs.py` to match `desk.py` (repo config beats ambient `$LOOP_STATE`), or make `$LOOP_STATE` win everywhere consistently. (We will inspect `test_watch_prs.py` in Wave 4 and either align safely if no breaking contract or retain under P-04.) |
-| **P-05** | `longform-fiction/scripts/count_words.py` default exclusion of `bible.md` / `chapter-contracts.md` | `SKILL.md` places `bible.md` and `chapter-contracts.md` in the project directory alongside manuscript chapters, and `count_words.py <dir>` currently counts all `.md/.markdown/.txt` files. Adding `--exclude` is backwards-compatible; changing default directory scanning to auto-skip `bible.md` / `chapter-contracts.md` changes default output for callers who expect all `.md` files counted. | Add `--exclude` flag immediately in Wave 2 and update `SKILL.md` to show `--exclude` or separate `chapters/` directory; confirm if default auto-skip is desired. |
+| ID | Area | Resolution |
+| --- | --- | --- |
+| **P-01** | `oldwinter-mode/SKILL.md` portability vs `AGENTS.md` | Documented `oldwinter-mode` in `AGENTS.md` as an explicit personal, user-invoked persona exception referencing the owner's private control-plane workflows without credentials or hardcoded device paths. |
+| **P-02** | `loop-kit/scripts/desk.py` `CLAIMABLE` | Restricted `CLAIMABLE` to `("approved",)` so `stale` cards always require human re-approval before `claim`; aligned `desk.md`, `send-protocol.md`, and `test_desk.py`. |
+| **P-03** | `skills-doctor` `undeclared_tool_hints` | Added optional validated `ignored_tool_hints` list on skill catalog entries (`catalog.py`, `cli.py`, `catalog.md`) so reviewed prose/example false positives do not downgrade a curated profile from `verified` (exit 0) to `unverified` (exit 3). |
+| **P-04** | `watch-prs.py` vs `desk.py` state-dir precedence | Aligned `watch-prs.py` `resolve_state()` with `desk.py`: `--state` > nearest `.loop/config.json` `stateDir` > `$LOOP_STATE`; updated `loop-triage-github/SKILL.md` and `test_watch_prs.py`. |
+| **P-05** | `longform-fiction/scripts/count_words.py` planning docs | Directory scans now skip `bible.md` and `chapter-contracts.md` by default (`DEFAULT_DIR_EXCLUDES`), while keeping `--exclude`, adding `--include-planning`, and still counting them if passed explicitly as file arguments; aligned `SKILL.md` and `test_count_words.py`. |
