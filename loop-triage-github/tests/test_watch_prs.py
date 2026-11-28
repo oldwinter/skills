@@ -611,9 +611,13 @@ class WatchPrsTest(unittest.TestCase):
     def test_invalid_interval_and_multiline_status_sanitization(self) -> None:
         self.watch()
         self.install(self.base_routes())
-        code, lines = self.run_once(["--interval", "0"])
-        self.assertEqual(code, 2)
-        self.assertTrue(lines[0].startswith("WATCH_ERROR interval must be > 0"), lines)
+        for bad_interval in ("0", "-1", "nan", "inf"):
+            code, lines = self.run_once(["--interval", bad_interval])
+            self.assertEqual(code, 2, bad_interval)
+            self.assertTrue(
+                lines[0].startswith("WATCH_ERROR interval must be a positive finite number"),
+                (bad_interval, lines),
+            )
 
         self.run_once()
         self.install(

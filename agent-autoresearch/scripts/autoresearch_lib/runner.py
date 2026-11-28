@@ -29,7 +29,7 @@ from autoresearch_lib.common import (
     tail,
     to_number,
 )
-from autoresearch_lib.git_ops import diff_paths, revert_to, snapshot
+from autoresearch_lib.git_ops import diff_paths, snapshot
 from autoresearch_lib.state import Session, State, pid_alive
 
 WINDOWS_HOOK_EXTS = frozenset({".sh", ".bat", ".cmd", ".exe", ".ps1"})
@@ -283,18 +283,18 @@ def run_checks(
     if not ok:
         report["reason"] = f"timed out after {timeout:g}s" if result.timed_out else f"exit {result.returncode}"
         report["tail"] = _combined_tail(result)
-        return report
     if tree_before is not None:
         after_tree = snapshot(session.repo)
         if after_tree != tree_before:
             dirty = diff_paths(session.repo, tree_before, after_tree)
-            report.update(
-                ok=False,
-                side_effect=True,
-                dirty_paths=dirty,
-                reason="checks changed files in the working tree (" + ", ".join(dirty[:10]) + ")",
-                tail="",
-            )
+            report["side_effect"] = True
+            report["dirty_paths"] = dirty
+            if ok:
+                report.update(
+                    ok=False,
+                    reason="checks changed files in the working tree (" + ", ".join(dirty[:10]) + ")",
+                    tail="",
+                )
     return report
 
 
@@ -337,12 +337,23 @@ def detach_trial(
         argv.append("--simplification")
     if revisits is not None:
         argv += ["--revisits", str(revisits)]
-    # Run via a tiny inline wrapper that records the exact exit code into pending-trial.exit
+    # Run via a tiny inline wrapper that waits for the parent's spawn lock to release
+    # (preventing spurious LockContentionError under preemption) and records the exact exit code.
     wrapper = (
-        "import subprocess, sys, pathlib;"
-        "p = subprocess.run(sys.argv[2:]);"
-        "pathlib.Path(sys.argv[1]).write_text(str(p.returncode), encoding='utf-8');"
-        "sys.exit(p.returncode)"
+        "import pathlib, subprocess, sys, time\n"
+        "exit_p, lock_p, parent_pid = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]\n"
+        "deadline = time.monotonic() + 5.0\n"
+        "while time.monotonic() < deadline:\n"
+        "    try:\n"
+        "        holder = lock_p.read_text(encoding='utf-8').strip()\n"
+        "    except OSError:\n"
+        "        break\n"
+        "    if holder != parent_pid:\n"
+        "        break\n"
+        "    time.sleep(0.01)\n"
+        "p = subprocess.run(sys.argv[4:])\n"
+        "exit_p.write_text(str(p.returncode), encoding='utf-8')\n"
+        "sys.exit(p.returncode)\n"
     )
     popen_kwargs: Dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
@@ -356,6 +367,8 @@ def detach_trial(
                 "-c",
                 wrapper,
                 str(session.pending_exit),
+                str(session.dir / "lock"),
+                str(os.getpid()),
                 sys.executable or "python3",
                 str(SCRIPT),
                 *argv,

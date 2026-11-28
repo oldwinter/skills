@@ -131,6 +131,28 @@ class CanvasCheckTests(unittest.TestCase):
                 cyclic["errors"],
             )
 
+    def test_extensionless_wikilink_symlink_outside_vault_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            outer = Path(directory)
+            secret = outer / "secret.md"
+            secret.write_text("# outside\n", encoding="utf-8")
+            vault = outer / "vault"
+            vault.mkdir()
+            link = vault / "escape.md"
+            try:
+                link.symlink_to(secret)
+            except OSError:
+                self.skipTest("symlinks require privilege on this platform")
+            data = copy.deepcopy(BASE)
+            data["nodes"][0]["text"] = "See [[escape]]"
+            (vault / "check.canvas").write_text(json.dumps(data), encoding="utf-8")
+            report = check_canvas.validate_canvases(vault, [Path("check.canvas")])
+            self.assertFalse(report["valid"], report)
+            self.assertTrue(
+                any("reference outside vault" in e for e in report["errors"]),
+                report["errors"],
+            )
+
     def test_shipped_example_canvases_validate(self) -> None:
         examples_dir = SKILL / "examples"
         canvases = sorted(p.relative_to(SKILL) for p in examples_dir.glob("*.canvas"))

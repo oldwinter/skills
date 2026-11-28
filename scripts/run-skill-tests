@@ -23,8 +23,8 @@ import skill_repo  # noqa: E402
 RAN_RE = re.compile(r"^Ran\s+(\d+)\s+test(?:s)?\s+in\s+([0-9.]+s)", re.MULTILINE)
 
 
-def run_suite(repo: Path, test_dir: Path) -> tuple[bool, int, str, str]:
-    """Run one skill's unittest suite and return `(ok, test_count, elapsed, output)`."""
+def run_suite(repo: Path, test_dir: Path) -> tuple[bool, int, str, str, int]:
+    """Run one skill's unittest suite and return `(ok, test_count, elapsed, output, returncode)`."""
     rel = test_dir.relative_to(repo).as_posix()
     proc = subprocess.run(
         [sys.executable, "-m", "unittest", "discover", "-s", rel, "-q"],
@@ -42,7 +42,7 @@ def run_suite(repo: Path, test_dir: Path) -> tuple[bool, int, str, str]:
     elapsed = match.group(2) if match else "0.000s"
     ok = proc.returncode == 0 and count > 0
     combined = (proc.stdout + proc.stderr).strip()
-    return ok, count, elapsed, combined
+    return ok, count, elapsed, combined, proc.returncode
 
 
 def select_suites(repo: Path, suites: list[Path], requested: list[str]) -> tuple[list[Path], list[str]]:
@@ -58,7 +58,7 @@ def select_suites(repo: Path, suites: list[Path], requested: list[str]) -> tuple
     seen: set[Path] = set()
     errors: list[str] = []
     for raw in requested:
-        token = raw.strip().rstrip("/")
+        token = raw.strip().replace("\\", "/").rstrip("/")
         if "/" not in token and token in by_name:
             matches = by_name[token]
             if len(matches) > 1:
@@ -104,13 +104,15 @@ def main(argv: list[str] | None = None) -> int:
     failures = 0
     for test_dir in suites:
         rel = test_dir.relative_to(repo).as_posix()
-        ok, count, elapsed, output = run_suite(repo, test_dir)
+        ok, count, elapsed, output, returncode = run_suite(repo, test_dir)
         total_tests += count
         if ok:
             print(f"PASS  {rel:<40} Ran {count} tests in {elapsed}")
         else:
             failures += 1
-            reason = "0 tests discovered" if count == 0 else "suite failed"
+            # Python 3.9-3.11 exits 0 on 0 tests; Python 3.12+ exits 5 with "NO TESTS RAN".
+            no_tests = count == 0 and (returncode == 0 or (returncode == 5 and "NO TESTS RAN" in output))
+            reason = "0 tests discovered" if no_tests else "suite failed"
             print(f"FAIL  {rel:<40} ({reason})", file=sys.stderr)
             if output:
                 print(output, file=sys.stderr)

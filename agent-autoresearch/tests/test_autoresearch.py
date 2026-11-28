@@ -640,6 +640,23 @@ class ControllerTest(unittest.TestCase):
         )
         self.assertIn("Noise: 3 runs", out)
 
+    def test_init_reverts_working_tree_when_failing_check_mutates_files(self) -> None:
+        bad_check = (
+            f"{sys.executable} -c "
+            "\"from pathlib import Path; import sys; "
+            "Path('src/value.txt').write_text('mutated\\n', encoding='utf-8'); sys.exit(1)\""
+        )
+        err = self.ar(
+            "init", "--goal", "g", "--metric", "score", "--direction", "lower",
+            "--measure", f"{sys.executable} bench/measure.py",
+            "--checks", bad_check,
+            "--scope", "src", "--runs", "1",
+            expect=2,
+        )
+        self.assertIn("checks fail on the unmodified baseline", err)
+        self.assertIn("Working-tree changes made by checks were reverted", err)
+        self.assertEqual((self.repo / "src" / "value.txt").read_text(encoding="utf-8"), "10\n")
+
 
 class ParseMetricsTest(unittest.TestCase):
     def test_metric_lines_win(self) -> None:

@@ -179,7 +179,13 @@ def run_relay(
             detached_pid = pending_trial_pid(session)
             if detached_pid is not None:
                 print(f"relay: worker {worker} left detached trial (pid {detached_pid}) running; waiting", flush=True)
-                wait_trial(session, timeout=float(state.config.get("timeout") or 600) + 60.0)
+                measure_budget = float(state.config.get("timeout") or 600) * max(1, int(state.config.get("runs") or 1))
+                checks_budget = (
+                    float(state.config.get("checks_timeout") or state.config.get("timeout") or 600)
+                    if state.config.get("checks")
+                    else 0.0
+                )
+                wait_trial(session, timeout=measure_budget + checks_budget + 60.0)
                 if pending_trial_pid(session) is not None:
                     print(
                         f"relay: detached trial (pid {detached_pid}) is still running; stopping relay without reverting",

@@ -81,15 +81,23 @@ def _win_pid_alive(pid: int) -> Optional[bool]:
     """Fast, exact Windows PID liveness check via kernel32 OpenProcess."""
     try:
         import ctypes
+        from ctypes import wintypes
 
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
         handle = kernel32.OpenProcess(_WIN_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
         if not handle:
             err = ctypes.get_last_error()
-            # ERROR_ACCESS_DENIED (5) means the process exists but belongs to another privilege level.
+            # ERROR_ACCESS_DENIED (5) means the process exists under another privilege level.
             return err == 5
         try:
-            exit_code = ctypes.c_ulong()
+            exit_code = wintypes.DWORD()
             if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
                 return int(exit_code.value) == _WIN_STILL_ACTIVE
             return True
@@ -365,7 +373,3 @@ def load_session(repo_arg: Optional[str], *, ensure_exclude: bool = False) -> Tu
     if ensure_exclude:
         ensure_excluded(repo)
     return repo, session, state
-
-
-def load(args: Any, *, ensure_exclude: bool = False) -> Tuple[Path, Session, State]:
-    return load_session(getattr(args, "repo", None), ensure_exclude=ensure_exclude)

@@ -199,6 +199,16 @@ def main() -> int:
         if rel_run.returncode != 0 or "1/1 suites passed (1 tests)" not in rel_run.stdout:
             fail(f"relative --suite path should pass:\n{rel_run.stdout}\n{rel_run.stderr}")
 
+        bs_run = subprocess.run(
+            [sys.executable, str(RUNNER), "--repo", str(repo_empty_tests), "--suite", r"nested\demo"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if bs_run.returncode != 0 or "1/1 suites passed (1 tests)" not in bs_run.stdout:
+            fail(f"backslash --suite path should normalize and pass:\n{bs_run.stdout}\n{bs_run.stderr}")
+
         unk = subprocess.run(
             [sys.executable, str(RUNNER), "--repo", str(repo_empty_tests), "--suite", "nonexistent"],
             capture_output=True,
@@ -209,7 +219,7 @@ def main() -> int:
         if unk.returncode != 2 or "unknown suite" not in unk.stderr:
             fail(f"unknown --suite should exit 2:\n{unk.stderr}")
 
-        # 9. run-skill-tests reports failing suite nonzero
+        # 9. run-skill-tests reports failing suite nonzero, and distinguishes import/syntax errors from 0 tests
         (repo_empty_tests / "nested" / "demo" / "tests" / "test_nested.py").write_text(
             "import unittest\nclass N(unittest.TestCase):\n    def test_n(self): self.fail('boom')\n",
             encoding="utf-8",
@@ -223,6 +233,20 @@ def main() -> int:
         )
         if fail_run.returncode == 0 or "suite failed" not in fail_run.stderr:
             fail(f"failing suite should exit nonzero:\n{fail_run.stdout}\n{fail_run.stderr}")
+
+        (repo_empty_tests / "nested" / "demo" / "tests" / "test_nested.py").write_text(
+            "def broken(:\n",
+            encoding="utf-8",
+        )
+        syntax_run = subprocess.run(
+            [sys.executable, str(RUNNER), "--repo", str(repo_empty_tests), "--suite", "nested/demo"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if syntax_run.returncode == 0 or "suite failed" not in syntax_run.stderr or "0 tests discovered" in syntax_run.stderr:
+            fail(f"syntax-error suite should report 'suite failed', not '0 tests discovered':\n{syntax_run.stderr}")
 
     # 10. justfile exposes doctor recipe (when just is installed)
     just_bin = shutil.which("just")

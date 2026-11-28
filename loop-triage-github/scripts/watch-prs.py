@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -313,8 +314,8 @@ def _parse_interval(cli_interval: float | None) -> float:
                 raise ValueError(f"invalid WATCH_INTERVAL {raw_env!r}: must be a positive number") from exc
         else:
             val = DEFAULT_INTERVAL
-    if val <= 0:
-        raise ValueError(f"interval must be > 0 (got {val})")
+    if not math.isfinite(val) or val <= 0:
+        raise ValueError(f"interval must be a positive finite number (got {val})")
     return val
 
 
@@ -382,7 +383,11 @@ def main(argv: list[str] | None = None) -> int:
 
     watch_path = state_dir / "watch.json"
     seen_path = state_dir / "watch-seen.json"
-    state_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        emit(f"WATCH_ERROR cannot create state directory {state_dir}: {_one_line(exc)}")
+        return 1
 
     errors: dict[str, float] = {}
     while True:

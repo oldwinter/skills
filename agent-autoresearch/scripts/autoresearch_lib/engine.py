@@ -317,12 +317,14 @@ def init_session(
                 checks = run_checks(session, config, label, tree_before=tree)
                 if checks.get("side_effect"):
                     revert_to(repo, head)
-                    raise ARError(
-                        f"the {checks['reason']}; it was reverted. Make checks side-effect free."
-                    )
                 if not checks["ok"]:
+                    if checks.get("side_effect") and str(checks.get("reason", "")).startswith("checks changed files"):
+                        raise ARError(
+                            f"the {checks['reason']}; it was reverted. Make checks side-effect free."
+                        )
+                    extra = " Working-tree changes made by checks were reverted." if checks.get("side_effect") else ""
                     raise ARError(
-                        f"checks fail on the unmodified baseline ({checks['reason']}):\n{checks['tail']}\n"
+                        f"checks fail on the unmodified baseline ({checks['reason']}):{extra}\n{checks['tail']}\n"
                         f"full log: {checks['log']}\nFix them or choose different checks before starting."
                     )
 

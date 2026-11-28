@@ -334,9 +334,9 @@ def check_desk_renders(state_dir: Path) -> tuple[bool, str]:
     import desk as desk_cli  # sibling module
 
     desk = state_dir / "desk"
-    desk.mkdir(parents=True, exist_ok=True)
     probe = desk / ".loopkit-render-probe.html"
     try:
+        desk.mkdir(parents=True, exist_ok=True)
         lockfile.write_text(probe, desk_cli.render_page([]))
         if not probe.is_file():
             return False, f"{probe} was not written"
@@ -423,8 +423,11 @@ def _check_repo_and_state_rows(repo_root: Path, config: dict | None) -> list[dic
     else:
         ok, detail = check_state_writable(state_dir)
         rows.append(make_check("state dir", "PASS" if ok else "FAIL", detail))
-        ok_render, detail_render = check_desk_renders(state_dir)
-        rows.append(make_check("desk renders", "PASS" if ok_render else "FAIL", detail_render))
+        if ok:
+            ok_render, detail_render = check_desk_renders(state_dir)
+            rows.append(make_check("desk renders", "PASS" if ok_render else "FAIL", detail_render))
+        else:
+            rows.append(make_check("desk renders", "SKIP", "state dir is not writable"))
     return rows
 
 
@@ -662,13 +665,21 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return worst(checks)
 
 
+def _require_config(repo_root: Path) -> dict:
+    try:
+        found = loop_common.find_config(repo_root, walk_parents=False)
+    except loop_common.LoopFileError as error:
+        raise UsageError(f"invalid .loop/config.json: {error}") from error
+    if found is None:
+        raise UsageError(f"{config_path(repo_root)} is missing: run loopkit.py init")
+    return found[1]
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     import desk as desk_cli  # sibling module
 
     repo_root = Path(args.repo_root).resolve()
-    config = load_config(repo_root)
-    if config is None:
-        raise UsageError(f"{config_path(repo_root)} is missing: run loopkit.py init")
+    config = _require_config(repo_root)
     resolved = resolve_config(config, repo_root)
     state_dir = expand_state_dir(str(resolved["stateDir"]), base_dir=repo_root)
     desk = state_dir / "desk"
@@ -729,9 +740,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_config(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
-    config = load_config(repo_root)
-    if config is None:
-        raise UsageError(f"{config_path(repo_root)} is missing: run loopkit.py init")
+    config = _require_config(repo_root)
     resolved = resolve_config(config, repo_root)
     print(json.dumps(resolved, indent=2, sort_keys=True))
     return EXIT_OK

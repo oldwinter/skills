@@ -91,8 +91,10 @@ def _resolve_reference(root: Path, reference: str) -> tuple[Path | None, str | N
         return None, f"reference outside vault: {reference}"
     if not exists and target.suffix.lower() not in (".md", ".canvas"):
         try:
-            md_target = Path(f"{target}.md")
-            if md_target.is_relative_to(root) and md_target.is_file():
+            md_target = Path(f"{target}.md").resolve()
+            if not md_target.is_relative_to(root):
+                return None, f"reference outside vault: {reference}"
+            if md_target.is_file():
                 target = md_target
                 exists = True
         except OSError:

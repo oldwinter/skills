@@ -542,6 +542,29 @@ class StatusAndConfigTests(LoopKitTestCase):
         code, _, err = run_loopkit("--repo-root", str(self.repo), "config")
         self.assertEqual(code, 2)
 
+    def test_status_and_config_report_corrupt_config(self) -> None:
+        (self.repo / ".loop").mkdir(parents=True, exist_ok=True)
+        (self.repo / ".loop" / "config.json").write_text("{not valid json", encoding="utf-8")
+        for cmd in ("status", "config"):
+            code, _, err = run_loopkit("--repo-root", str(self.repo), cmd)
+            self.assertEqual(code, 2, cmd)
+            self.assertIn("invalid .loop/config.json", err, cmd)
+            self.assertNotIn("is missing", err, cmd)
+
+    def test_doctor_skips_desk_render_when_state_dir_unwritable(self) -> None:
+        blocker = self.state.parent / "state-is-a-file"
+        blocker.write_text("not a dir\n", encoding="utf-8")
+        (self.repo / ".loop").mkdir(parents=True, exist_ok=True)
+        (self.repo / ".loop" / "config.json").write_text(
+            json.dumps({"repo": "owner/app", "stateDir": str(blocker)}), encoding="utf-8"
+        )
+        code, out, err = run_loopkit(
+            "--repo-root", str(self.repo), "doctor", "--suite-root", str(self.suite_root)
+        )
+        self.assertEqual(code, 1, err)
+        self.assertIn("FAIL state dir", out)
+        self.assertIn("SKIP desk renders", out)
+
     def test_config_prints_the_resolved_file(self) -> None:
         self.init()
         code, out, _ = run_loopkit("--repo-root", str(self.repo), "config")
