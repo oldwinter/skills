@@ -526,13 +526,20 @@ class ControllerTest(unittest.TestCase):
 
     def test_binary_non_utf8_patch_round_trips_cleanly(self) -> None:
         self.init()
-        raw_bytes = b"line1\n\x80\xff\xfe non-utf8 payload\n"
-        (self.repo / "src" / "blob.txt").write_bytes(raw_bytes)
+        raw_text = b"line1\n\x80\xff\xfe non-utf8 payload\n"
+        raw_bin = b"\x00\x01\x80\xff\xfe\nbinary\n"
+        (self.repo / "src" / "blob.txt").write_bytes(raw_text)
+        (self.repo / "src" / "blob.bin").write_bytes(raw_bin)
         self.write("12\n")
         self.ar("trial", "--description", "non-utf8 discard")
         self.assertFalse((self.repo / "src" / "blob.txt").exists())
+        self.assertFalse((self.repo / "src" / "blob.bin").exists())
         self.ar("restore", "1")
-        self.assertEqual((self.repo / "src" / "blob.txt").read_bytes(), raw_bytes)
+        # Non-UTF-8 text bytes must survive without U+FFFD replacement (allowing Windows core.autocrlf CRLF)
+        restored_text = (self.repo / "src" / "blob.txt").read_bytes()
+        self.assertEqual(restored_text.replace(b"\r\n", b"\n"), raw_text)
+        # True binary payload must round-trip bit-for-bit even with core.autocrlf=true
+        self.assertEqual((self.repo / "src" / "blob.bin").read_bytes(), raw_bin)
 
     def test_noise_threshold_requires_real_gain(self) -> None:
         self.init("--min-delta", "1.5")
