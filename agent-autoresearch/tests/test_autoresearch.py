@@ -395,12 +395,21 @@ class ControllerTest(unittest.TestCase):
         self.write("12\n")
         out = self.ar("trial", "--description", "worse hits patience")
         self.assertIn("trials in a row without a keep", out)
+        # Bare resume without raising --patience or --no-limit must stay stopped (H2 fix)
+        still = self.ar("resume")
+        self.assertIn("still stopped", still)
+        self.assertIn("trials in a row without a keep", still)
+        self.ar("resume", "--patience", "2")
+        self.assertEqual(self.status()["state"], "active")
 
-    def test_rebaseline_preserves_resume_limits_resets_notes_and_log_all_tsv(self) -> None:
-        self.init("--max-iterations", "1")
+    def test_rebaseline_preserves_resume_limits_resets_notes_and_log_all_parity(self) -> None:
+        self.init("--max-iterations", "2")
         self.write("8\n")
         self.ar("trial", "--description", "seg0 win")
         self.ar("note", "seg0 note")
+        self.write("7\n")
+        self.ar("trial", "--description", "seg0 undone win")
+        self.ar("undo", "--reason", "too hacky")
         self.ar("resume", "--max-iterations", "5", "--target", "4", "--patience", "3")
 
         self.init("--rebaseline")
@@ -417,6 +426,12 @@ class ControllerTest(unittest.TestCase):
         self.assertEqual(len([l for l in tsv_lines if "\tbaseline\t" in l]), 2)
         self.assertTrue(any("baseline (segment 0)" in l for l in tsv_lines))
         self.assertTrue(any("baseline (segment 1)" in l for l in tsv_lines))
+        # Plain log --all must also include prior baselines, undone status, and prior notes (M3 fix)
+        plain_all = self.ar("log", "--all")
+        self.assertIn("baseline (segment 0)", plain_all)
+        self.assertIn("baseline (segment 1)", plain_all)
+        self.assertIn("undone", plain_all)
+        self.assertIn("note: seg0 note", plain_all)
 
     def test_target_completes_session(self) -> None:
         self.init("--target", "9")
@@ -442,7 +457,13 @@ class ControllerTest(unittest.TestCase):
         out = self.ar("trial", "--description", "measure writes files")
         self.assertIn("#1 CRASH", out)
         self.assertIn("side-effect free", out)
+        self.assertIn("src/generated.txt", out)
         self.assertFalse((self.repo / "src" / "generated.txt").exists())
+        # Dirty-measure crash must NOT record corrupt metric or noise (H6 fix)
+        trial_entry = [e for e in self.entries() if e.get("type") == "trial"][-1]
+        self.assertIsNone(trial_entry["metric"])
+        self.assertIsNone(trial_entry["noise"])
+        self.assertEqual(trial_entry["metrics"], {})
 
         # recheck must also catch and revert working-tree side effects from measure
         trigger = Path(self.tmp.name) / "trigger_dirty"
@@ -457,6 +478,61 @@ class ControllerTest(unittest.TestCase):
         out = self.ar("recheck", "--runs", "1", expect=2)
         self.assertIn("changed the working tree during recheck", out)
         self.assertFalse((self.repo / "src" / "generated.txt").exists())
+
+    def test_branch_guards_on_undo_recheck_restore_and_validation_edge_cases(self) -> None:
+        # --protect . must be rejected (M8)
+        out = self.ar(
+            "init", "--goal", "g", "--metric", "score", "--direction", "lower",
+            "--measure", f"{sys.executable} bench/measure.py", "--protect", ".", expect=2,
+        )
+        self.assertIn("covers the entire repository", out)
+
+        self.init("--branch", "ar-branch-guard")
+        self.write("8\n")
+        self.ar("trial", "--description", "keep 1")
+
+        # Nonexistent or negative --run in note must fail (M8)
+        self.assertIn("no trial #99", self.ar("note", "--run", "99", "bad", expect=2))
+        self.assertIn("positive finite", self.ar("note", "--run", "-1", "bad", expect=2))
+
+        # Detached HEAD at best_commit must refuse undo, recheck, and restore (H4)
+        best_sha = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-q", "--detach", best_sha)
+        self.assertIn("HEAD is on a detached HEAD", self.ar("undo", "--reason", "detached", expect=2))
+        self.assertIn("HEAD is on a detached HEAD", self.ar("recheck", "--runs", "1", expect=2))
+        self.assertIn("HEAD is on a detached HEAD", self.ar("restore", "1", expect=2))
+        git(self.repo, "checkout", "-q", "ar-branch-guard")
+
+        # measure (exit 0 & exit 1) and stop
+        self.assertIn("not recorded", self.ar("measure", "--runs", "1"))
+        self.write("crash\n")
+        self.assertIn("measure failed", self.ar("measure", "--runs", "1", expect=1))
+        git(self.repo, "checkout", "--", "src/value.txt")
+        self.assertIn("session stopped", self.ar("stop", "--reason", "done for now"))
+        self.assertEqual(self.status()["state"], "stopped")
+
+    def test_failed_restore_3way_cleans_up_clean_working_tree(self) -> None:
+        self.init()
+        self.write("12\n")
+        self.ar("trial", "--description", "discard 12")
+        self.write("5\n")
+        self.ar("trial", "--description", "keep 5")
+        # Now patch #1 (10 -> 12) conflicts with current value (5)
+        out = self.ar("restore", "1", expect=2)
+        self.assertIn("no longer applies cleanly", out)
+        # Working tree and index must stay clean (no conflict markers left behind)
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+        self.assertEqual((self.repo / "src" / "value.txt").read_text(encoding="utf-8"), "5\n")
+
+    def test_binary_non_utf8_patch_round_trips_cleanly(self) -> None:
+        self.init()
+        raw_bytes = b"line1\n\x80\xff\xfe non-utf8 payload\n"
+        (self.repo / "src" / "blob.txt").write_bytes(raw_bytes)
+        self.write("12\n")
+        self.ar("trial", "--description", "non-utf8 discard")
+        self.assertFalse((self.repo / "src" / "blob.txt").exists())
+        self.ar("restore", "1")
+        self.assertEqual((self.repo / "src" / "blob.txt").read_bytes(), raw_bytes)
 
     def test_noise_threshold_requires_real_gain(self) -> None:
         self.init("--min-delta", "1.5")
@@ -506,12 +582,14 @@ class ControllerTest(unittest.TestCase):
         err = self.ar_subprocess("wait", "--timeout", "60", expect=2)
         self.assertIn("no changes to evaluate", err)
 
-        # Empty or zero pending-trial.pid exits cleanly without spinning
+        # Empty or zero pending-trial.pid exits cleanly without spinning, and a second wait fails (M1 fix)
         (self.repo / ".autoresearch" / "pending-trial.pid").write_text("0\n", encoding="utf-8")
         (self.repo / ".autoresearch" / "pending-trial.out").write_text("stale output\n", encoding="utf-8")
         out = self.ar("wait", "--timeout", "10")
         self.assertIn("stale output", out)
         self.assertFalse((self.repo / ".autoresearch" / "pending-trial.pid").exists())
+        self.assertFalse((self.repo / ".autoresearch" / "pending-trial.out").exists())
+        self.assertIn("no detached trial to wait for", self.ar("wait", "--timeout", "10", expect=2))
 
     @unittest.skipUnless(os.name == "posix" or shutil.which("sh"), "hooks run through sh")
     def test_hooks_output_reaches_agent(self) -> None:
@@ -582,6 +660,22 @@ class ParseMetricsTest(unittest.TestCase):
         self.assertEqual(autoresearch.decide(11.0, 10.0, config, False), "improved")
         self.assertEqual(autoresearch.decide(10.4, 10.0, config, False), "worse")
         self.assertEqual(autoresearch.decide(9.8, 10.0, config, True), "simplification")
+
+    def test_fmt_cli_number_never_inserts_commas(self) -> None:
+        from autoresearch_lib.common import fmt_cli_number
+
+        self.assertEqual(fmt_cli_number(3000.0), "3000")
+        self.assertEqual(fmt_cli_number(1234.5), "1234.5")
+        self.assertNotIn(",", fmt_cli_number(1_000_000.0))
+
+    def test_corrupt_jsonl_log_raises_clear_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            session = autoresearch.Session(Path(tmp))
+            session.dir.mkdir(parents=True)
+            session.log.write_text('{"type": "config"}\n{not valid json\n', encoding="utf-8")
+            with self.assertRaises(autoresearch.ARError) as ctx:
+                session.read()
+            self.assertIn("is not valid JSON", str(ctx.exception))
 
 
 if __name__ == "__main__":

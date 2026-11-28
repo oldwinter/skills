@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import os
 import re
 import statistics
 from pathlib import Path
@@ -13,6 +14,7 @@ SESSION = ".autoresearch"
 SCHEMA = 1
 METRIC_RE = re.compile(r"^\s*METRIC\s+([A-Za-z0-9_.\-µ]+)\s*=\s*(\S+)\s*$")
 FAILED = ("crash", "timeout", "checks_failed")
+COUNT_ORDER = ("keep", "undone", "discard", "crash", "timeout", "checks_failed")
 TAIL_LINES = 25
 HOOK_TIMEOUT = 30
 HOOK_OUTPUT_LIMIT = 4096
@@ -45,6 +47,15 @@ class Halt(ARError):
     code = 3
 
 
+class LockContentionError(ARError):
+    """Another controller command currently holds the session lock."""
+
+
+def ar_hint(rel_launcher: str) -> str:
+    """Platform-appropriate invocation hint for the session launcher."""
+    return f"sh {rel_launcher}" if os.name == "nt" else rel_launcher
+
+
 def utcnow() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
@@ -67,6 +78,13 @@ def fmt(value: Optional[float]) -> str:
         return f"{value:,.2f}".rstrip("0").rstrip(".")
     if magnitude >= 1:
         return f"{value:.4f}".rstrip("0").rstrip(".")
+    return f"{value:.6g}"
+
+
+def fmt_cli_number(value: float) -> str:
+    """Format a float for CLI flags (never inserts thousands commas)."""
+    if float(value).is_integer() and abs(value) < 1e15:
+        return str(int(value))
     return f"{value:.6g}"
 
 
