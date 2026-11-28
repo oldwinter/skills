@@ -26,9 +26,9 @@ skill text.
 | Repository and state path hardcoded (`readest/readest`, a fixed directory under `~`) | Everything comes from `.loop/config.json` in the target repository: `repo`, `stateDir`, `defaultBranch`, `lessonsPath`, `rulesPath`, `agentsPath`. `stateDir` is never inside the repository. |
 | `pnpm worktree:new`, submodule rules, a design document, a platform matrix | A generic `worktreeCmd` template over `{project}`, `{branch}`, `{slug}`, a `checks` list, and a `verifyDoc` pointer. Project-specific rules live in the generated rules file, not in the skill. |
 | A specific browser tool and a specific cheap model | Any browser tool and any cheap model. The portable part is the *filter-first* pattern: collect raw items to a file, have the cheap model keep only what matters, and act only on items whose id, URL and text match the collected file. |
-| Claude Code's `/loop` and its monitor tool | A harness table: Claude Code, this harness's `schedule_create` and background jobs, cron, systemd, Windows Task Scheduler. See [harnesses.md](harnesses.md). |
+| Claude Code's `/loop` and its monitor tool | A harness table: Claude Code, DSH (`schedule_create` and background jobs), cron, systemd, Windows Task Scheduler. See [harnesses.md](harnesses.md). |
 | Skills as `.claude/skills/*` inside one application directory | Four installable skills in a skills repository, each with `SKILL.md` frontmatter and an `agents/openai.yaml`. |
-| A `user_invocable: true` frontmatter key | `disable-model-invocation: true` with a manual-invocation clause in the description, which is what this repository's contract checker understands. |
+| A `user_invocable: true` frontmatter key | `disable-model-invocation: true` in `SKILL.md` paired with `policy.allow_implicit_invocation: false` in `agents/openai.yaml`, enforced by `scripts/check-skill-contracts`. |
 
 ## What we deliberately changed, and why
 
@@ -87,7 +87,7 @@ loop's recipes file:
   endpoints have to be read.
 - A merge is pinned to the reviewed head so the forge refuses it if the head
   moved.
-- A review-bot login is matched on both login and `user.type == "Bot"`.
+- Trusted reviewers come from `trustedLogins` in `.loop/config.json` (defaulting to `coderabbitai[bot]`, without hardcoding `user.type == "Bot"` so projects may also trust a human maintainer's login).
 
 ## What did not port
 

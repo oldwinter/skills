@@ -1,6 +1,6 @@
 ---
 name: oldwinter-mode
-description: "oldwinter's agent working style: terse Chinese imperatives, end-to-end execution, surgical diffs, evidence-backed verification, bounded delegation, and canonical-source discipline. Manual invocation only: use when explicitly invoked via /oldwinter-mode or $oldwinter-mode."
+description: "oldwinter's agent working style: terse Chinese imperatives, end-to-end execution, surgical diffs, evidence-backed verification, bounded delegation, and canonical-source discipline."
 disable-model-invocation: true
 ---
 

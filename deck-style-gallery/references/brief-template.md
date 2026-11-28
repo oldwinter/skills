@@ -36,7 +36,7 @@ Use only these facts. Every number on the slide carries its label.
   flat color in place of purple-blue gradients, glows and emoji.
 - Chinese lines end on whole phrases: `word-break: keep-all` or explicit <br>, no single orphan
   character on a line.
-- Render with `node <workspace>/scripts/render.cjs <file>.html`, Read the PNG, fix overlap, clipping,
+- Render with `node <workspace>/scripts/render.cjs <file>.html`, inspect the PNG image, fix overlap, clipping,
   wrapping and contrast, render again. At least two passes.
 
 ## Output

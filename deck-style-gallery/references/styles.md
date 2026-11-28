@@ -1,8 +1,8 @@
 # Style catalog
 
-The ten styles of the first run, written as the designer prompts that produced them. Paste a style's paragraph into a designer's prompt as-is. Four imitate a public product site: the designer studies the live site (`curl -sL <url>` or WebFetch) for palette, radii and type scale and never copies its logo or copy text. Six came from reference images the user supplied; without those images, the paragraph alone carries the style.
+The ten styles of the first run, written as the designer prompts that produced them. Paste a style's paragraph into a designer's prompt as-is. Four imitate a public product site: the designer studies the live site (`curl -sL <url>` or a web-fetch tool) for palette, radii and type scale and never copies its logo or copy text. Six came from reference images the user supplied; without those images, the paragraph alone carries the style.
 
-When the user brings reference images, each image becomes one style: the designer Reads the image and follows its layout grammar, palette and type pairing, adapted to 16:9.
+When the user brings reference images, each image becomes one style: the designer inspects the image and follows its layout grammar, palette and type pairing, adapted to 16:9.
 
 | slug | origin | Best for |
 |---|---|---|

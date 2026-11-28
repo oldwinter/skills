@@ -56,6 +56,8 @@ class CatalogTests(unittest.TestCase):
             lambda d: d["skills"]["example"].update(profiles={"bad": [[]]}),
             lambda d: d["skills"]["example"]["sources"].append("../outside"),
             lambda d: d["skills"]["example"].update(sources=[]),
+            lambda d: d["skills"]["example"].update(ignored_tool_hints="ssh"),
+            lambda d: d["skills"]["example"].update(ignored_tool_hints=["bad tool"]),
             lambda d: d["skills"].update(removed=d["skills"]["example"]),
         ]
         for mutate in mutations:
@@ -182,11 +184,57 @@ class DiagnosisTests(unittest.TestCase):
             ("--validate-catalog",),
             ("--timeout", "0"),
             ("--gitlab-host", "https://example.invalid"),
+            ("--gitlab-host", "-bad.example"),
+            ("--aws-profile", "--injected-flag"),
+            ("--kube-context", "-bad"),
+            ("--namespace", "ns with space"),
         ]:
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as error:
                     main(list(args))
                 self.assertEqual(error.exception.code, 2)
+
+    def test_curated_local_probe_reaches_verified_exit_zero_and_posix_hints(self):
+        self.catalog["capabilities"]["lark"]["probe"] = "local"
+        path = self.root / ".skills-doctor.json"
+        path.write_text(json.dumps(self.catalog), encoding="utf-8")
+        with patch("skills_doctor.cli.shutil.which", return_value="/fake/lark-cli"):
+            code, stdout, _ = self.invoke("--catalog", path.name, "--format", "json")
+        self.assertEqual(code, 0)
+        report = json.loads(stdout)
+        self.assertEqual(report["catalog_mode"], "curated")
+        self.assertEqual(report["summary"]["verified"], 1)
+        for locations in report["results"][0]["tool_mentions"].values():
+            for loc in locations:
+                self.assertNotIn("\\", loc)
+
+    def test_ignored_tool_hints_acknowledges_reviewed_prose_mentions(self):
+        self.catalog["capabilities"]["lark"]["probe"] = "local"
+        skill_md = self.root / ".claude/skills/example/SKILL.md"
+        skill_md.write_text("Uses `lark-cli`. Do not fall back to `ssh`.\n", encoding="utf-8")
+        path = self.root / ".skills-doctor.json"
+        path.write_text(json.dumps(self.catalog), encoding="utf-8")
+        with patch("skills_doctor.cli.shutil.which", return_value="/fake/tool"):
+            code, stdout, _ = self.invoke("--catalog", path.name, "--format", "json")
+        self.assertEqual(code, 3)
+        self.assertEqual(json.loads(stdout)["results"][0]["undeclared_tool_hints"], ["ssh"])
+
+        self.catalog["skills"]["example"]["ignored_tool_hints"] = ["ssh"]
+        path.write_text(json.dumps(self.catalog), encoding="utf-8")
+        with patch("skills_doctor.cli.shutil.which", return_value="/fake/tool"):
+            code, stdout, _ = self.invoke("--catalog", path.name, "--format", "json")
+        self.assertEqual(code, 0)
+        report = json.loads(stdout)
+        self.assertEqual(report["summary"]["verified"], 1)
+        self.assertEqual(report["results"][0]["undeclared_tool_hints"], [])
+
+    def test_absolute_evidence_source_rejected_even_inside_repo(self):
+        abs_entry = str(self.root / ".claude/skills/example/SKILL.md")
+        self.catalog["skills"]["example"]["sources"].append(abs_entry)
+        path = self.root / ".skills-doctor.json"
+        path.write_text(json.dumps(self.catalog), encoding="utf-8")
+        with self.assertRaisesRegex(CatalogError, "relative path"):
+            load_catalog(self.root, path, discover_skills(self.root))
 
 
 class ProcessTests(unittest.TestCase):

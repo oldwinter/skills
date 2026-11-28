@@ -30,7 +30,7 @@ It splits every completed job into three buckets:
 - **setup**: checkout, container prep, tool/mirror installs, cache restore/upload
 - **work**: test, lint, typecheck, and build execution
 
-Rank jobs by `queue + work`, save the baseline output (use `--json`), and inspect the slowest steps. When CI invokes a monolithic local script (such as `make check`), instrument its lanes and run `--durations` or `cProfile` on one slow test/linter before adding workers.
+Rank jobs by `queue + run` (`queue + setup + work`), save the baseline output (use `--json`), and inspect the slowest steps. When CI invokes a monolithic local script (such as `make check`), instrument its lanes and run `--durations` or `cProfile` on one slow test/linter before adding workers.
 
 Completion criterion: a saved baseline showing pipeline wall time, bucket breakdown, and the top critical-path bottleneck.
 

@@ -19,8 +19,7 @@ import html
 import json
 import os
 import sys
-import tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -33,9 +32,9 @@ EXIT_STATE = 3
 
 STATUSES = ("pending", "approved", "sending", "sent", "stale", "dropped")
 HUMAN_STATUSES = ("pending", "stale")
-SEND_STATUSES = ("approved", "sending", "sent")
 LOCKED_BY_PUT = ("approved", "sending", "sent")
-CLAIMABLE = ("approved", "stale")
+CLAIMABLE = ("approved",)
+STALEABLE = ("approved", "sending")
 KINDS = ("issue", "pr", "social")
 VERDICTS = ("reply", "close", "merge", "request-changes", "retitle")
 SEND_WITH = ("next-tick", "fix-pr")
@@ -97,6 +96,16 @@ def now_iso() -> str:
     return lockfile.iso(lockfile.utc_now())
 
 
+def _safe_int(value: object, default: int, *, minimum: int | None = None) -> int:
+    try:
+        parsed = int(value) if value is not None else default  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        parsed = default
+    if minimum is not None and parsed < minimum:
+        return minimum
+    return parsed
+
+
 # --------------------------------------------------------------------------
 # desk location
 # --------------------------------------------------------------------------
@@ -152,14 +161,8 @@ def normalize_card(raw: object) -> dict:
         raise UsageError(f"card {card['id']}: then=merge needs headSha")
     if not card.get("createdAt"):
         card["createdAt"] = now_iso()
-    try:
-        card["version"] = max(1, int(card.get("version") or 1))
-    except (TypeError, ValueError):
-        card["version"] = 1
-    try:
-        card["order"] = int(card.get("order") or 0)
-    except (TypeError, ValueError):
-        card["order"] = 0
+    card["version"] = _safe_int(card.get("version"), 1, minimum=1)
+    card["order"] = _safe_int(card.get("order"), 0)
     return card
 
 
@@ -186,7 +189,7 @@ def read_cards(desk: Path, statuses: tuple[str, ...] | None = None) -> list[dict
         if statuses is not None and payload.get("status") not in statuses:
             continue
         cards.append(payload)
-    cards.sort(key=lambda card: (int(card.get("order") or 0), str(card.get("id"))))
+    cards.sort(key=lambda card: (_safe_int(card.get("order"), 0), str(card.get("id"))))
     return cards
 
 
@@ -242,18 +245,29 @@ def read_input(path_arg: str | None) -> str:
 
 def cmd_put(desk: Path, args: argparse.Namespace) -> int:
     cards = parse_cards(read_input(args.file))
-    written: list[str] = []
+    # Pre-validate the entire batch before writing any card so a StateRefusal
+    # never leaves partial writes behind.
+    staged: list[dict] = []
+    prior_versions: dict[str, int] = {}
     for card in cards:
-        path = card_path(desk, card["id"])
-        existing = lockfile.read_json(path)
-        if isinstance(existing, dict):
-            if existing.get("status") in LOCKED_BY_PUT and not args.replace:
-                raise StateRefusal(
-                    f"{card['id']} is {existing.get('status')}; "
-                    "the maintainer's decision stands. Use --replace to overwrite it, "
-                    "or draft a follow-up card with a new id."
-                )
-            card["version"] = max(1, int(existing.get("version") or 1)) + 1
+        cid = str(card["id"])
+        if cid in prior_versions:
+            card["version"] = prior_versions[cid] + 1
+        else:
+            existing = lockfile.read_json(card_path(desk, cid))
+            if isinstance(existing, dict):
+                if existing.get("status") in LOCKED_BY_PUT and not args.replace:
+                    raise StateRefusal(
+                        f"{cid} is {existing.get('status')}; "
+                        "the maintainer's decision stands. Use --replace to overwrite it, "
+                        "or draft a follow-up card with a new id."
+                    )
+                card["version"] = _safe_int(existing.get("version"), 1, minimum=1) + 1
+        prior_versions[cid] = card["version"]
+        staged.append(card)
+
+    written: list[str] = []
+    for card in staged:
         save_card(desk, card)
         written.append(str(card["id"]))
     print(json.dumps({"written": written, "count": len(written)}, sort_keys=True))
@@ -275,8 +289,8 @@ def cmd_list(desk: Path, args: argparse.Namespace) -> int:
         print("no cards")
         return EXIT_OK
     for card in cards:
-        draft = card.get("edited") or card.get("draft") or ""
-        first_line = draft.strip().splitlines()[0] if draft.strip() else ""
+        draft = card.get("edited") if card.get("edited") is not None else (card.get("draft") or "")
+        first_line = str(draft).strip().splitlines()[0] if str(draft).strip() else ""
         print(
             f"{card.get('status'):9} {card.get('id'):20} {card.get('kind'):6} "
             f"{(card.get('verdict') or ''):15} {card.get('summary') or first_line}"
@@ -305,7 +319,7 @@ def cmd_approve(desk: Path, args: argparse.Namespace) -> int:
     card["status"] = "approved"
     card["staleReason"] = None
     card["approvedAt"] = now_iso()
-    card["version"] = int(card.get("version") or 1) + 1
+    card["version"] = _safe_int(card.get("version"), 1, minimum=1) + 1
     save_card(desk, card)
     print(f"approved {args.id}")
     return EXIT_OK
@@ -319,7 +333,7 @@ def cmd_drop(desk: Path, args: argparse.Namespace) -> int:
     if args.reason:
         card["staleReason"] = args.reason
     card["droppedAt"] = now_iso()
-    card["version"] = int(card.get("version") or 1) + 1
+    card["version"] = _safe_int(card.get("version"), 1, minimum=1) + 1
     save_card(desk, card)
     print(f"dropped {args.id}")
     return EXIT_OK
@@ -331,14 +345,14 @@ def cmd_note(desk: Path, args: argparse.Namespace) -> int:
         raise StateRefusal(f"{args.id} is sent; notes on sent cards are the nightly review's job")
     existing = (card.get("note") or "").strip()
     card["note"] = f"{existing}\n{args.text}".strip() if existing else args.text
-    card["version"] = int(card.get("version") or 1) + 1
+    card["version"] = _safe_int(card.get("version"), 1, minimum=1) + 1
     save_card(desk, card)
     print(f"noted {args.id}")
     return EXIT_OK
 
 
 def cmd_claim(desk: Path, args: argparse.Namespace) -> int:
-    """approved|stale -> sending, atomically.
+    """approved -> sending, atomically.
 
     The card is re-read inside an exclusive lock so two ticks cannot both claim
     it, and a second claim of a card already ``sending`` is refused.
@@ -361,7 +375,7 @@ def cmd_claim(desk: Path, args: argparse.Namespace) -> int:
             raise StateRefusal(f"{args.id} is {status}, not approved; claim refuses it")
         card["status"] = "sending"
         card["claimedAt"] = now_iso()
-        card["version"] = int(card.get("version") or 1) + 1
+        card["version"] = _safe_int(card.get("version"), 1, minimum=1) + 1
         save_card(desk, card)
     finally:
         lockfile.release(desk, lock_name)
@@ -376,7 +390,7 @@ def cmd_sent(desk: Path, args: argparse.Namespace) -> int:
     card["status"] = "sent"
     card["sentAt"] = now_iso()
     card["sentUrl"] = args.url
-    card["version"] = int(card.get("version") or 1) + 1
+    card["version"] = _safe_int(card.get("version"), 1, minimum=1) + 1
     save_card(desk, card)
     print(f"sent {args.id} {args.url}")
     return EXIT_OK
@@ -384,12 +398,15 @@ def cmd_sent(desk: Path, args: argparse.Namespace) -> int:
 
 def cmd_stale(desk: Path, args: argparse.Namespace) -> int:
     card = load_card(desk, args.id)
-    if card.get("status") == "sent":
-        raise StateRefusal(f"{args.id} is sent; a sent card cannot go stale")
+    status = card.get("status")
+    if status not in STALEABLE:
+        raise StateRefusal(
+            f"{args.id} is {status}; only an approved or sending card can be marked stale"
+        )
     card["status"] = "stale"
     card["staleReason"] = args.reason
     card["staleAt"] = now_iso()
-    card["version"] = int(card.get("version") or 1) + 1
+    card["version"] = _safe_int(card.get("version"), 1, minimum=1) + 1
     save_card(desk, card)
     print(f"stale {args.id}: {args.reason}")
     return EXIT_OK
@@ -419,6 +436,15 @@ def cmd_gc(desk: Path, args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------
 # render
 # --------------------------------------------------------------------------
+
+
+def _safe_http_url(raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    val = raw.strip()
+    if val.startswith(("https://", "http://")):
+        return val
+    return None
 
 
 def render_page(cards: list[dict]) -> str:
@@ -464,17 +490,24 @@ def render_page(cards: list[dict]) -> str:
             draft = card.get("edited") if card.get("edited") is not None else card.get("draft")
             where = card.get("where") or card.get("repo") or ""
             number = card.get("number")
-            if number is not None and card.get("repo"):
+            if number and card.get("repo"):
                 where = f"{card['repo']}#{number}"
+            badge = card.get("verdictLabel") or card.get("verdict") or ""
+            url = _safe_http_url(card.get("url"))
+            where_html = (
+                f'<a href="{html.escape(url, quote=True)}">{html.escape(str(where or url))}</a>'
+                if url
+                else html.escape(str(where))
+            )
             parts.append('<article class="card">')
             parts.append(f"<h3>{html.escape(str(card.get('title') or card.get('id')))}</h3>")
             parts.append(
                 '<p class="row">'
                 f'<span class="tag">{html.escape(str(card.get("status")))}</span>'
                 f'<span class="tag">{html.escape(str(card.get("kind")))}</span>'
-                f'<span class="tag">{html.escape(str(card.get("verdict")))}</span>'
+                f'<span class="tag">{html.escape(str(badge))}</span>'
                 f'<span>id {html.escape(str(card.get("id")))}</span>'
-                f'<span>{html.escape(str(where))}</span>'
+                f'<span>{where_html}</span>'
                 f'<span>author {html.escape(str(card.get("author") or ""))}</span>'
                 f'<span>created {html.escape(str(card.get("createdAt") or ""))}</span>'
                 f'<span>version {html.escape(str(card.get("version")))}</span>'
@@ -484,6 +517,25 @@ def render_page(cards: list[dict]) -> str:
                 parts.append(f'<p>{html.escape(str(card["summary"]))}</p>')
             if card.get("decision"):
                 parts.append(f'<p><strong>Decision:</strong> {html.escape(str(card["decision"]))}</p>')
+            if card.get("newTitle"):
+                parts.append(f'<p><strong>New title:</strong> {html.escape(str(card["newTitle"]))}</p>')
+            fix = card.get("fix")
+            if isinstance(fix, dict):
+                branch = fix.get("branch") or ""
+                commit = fix.get("commit") or ""
+                run_list = fix.get("run") if isinstance(fix.get("run"), list) else []
+                not_run = fix.get("notRun") if isinstance(fix.get("notRun"), list) else []
+                fix_bits = [bit for bit in (branch, commit) if bit]
+                if fix_bits:
+                    parts.append(f'<p><strong>Fix:</strong> {html.escape(" @ ".join(map(str, fix_bits)))}</p>')
+                if run_list:
+                    parts.append(
+                        f'<p class="meta"><strong>Run:</strong> {html.escape("; ".join(map(str, run_list)))}</p>'
+                    )
+                if not_run:
+                    parts.append(
+                        f'<p class="meta"><strong>Not run:</strong> {html.escape("; ".join(map(str, not_run)))}</p>'
+                    )
             if card.get("staleReason"):
                 parts.append(f'<p><strong>Stale:</strong> {html.escape(str(card["staleReason"]))}</p>')
             if card.get("note"):
@@ -572,7 +624,7 @@ def build_parser() -> argparse.ArgumentParser:
     sent.add_argument("--url", required=True)
     sent.set_defaults(func=cmd_sent)
 
-    stale = sub.add_parser("stale", help="loop: the thread moved, back to the maintainer")
+    stale = sub.add_parser("stale", help="loop: approved|sending -> stale, back to the maintainer")
     stale.add_argument("id")
     stale.add_argument("--reason", required=True)
     stale.set_defaults(func=cmd_stale)

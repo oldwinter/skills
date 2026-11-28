@@ -73,7 +73,7 @@ Done when all of these hold:
 
 ## Checkpoints
 
-- **CHECKPOINT** before creating or overwriting more than one note.
+- **CHECKPOINT** before overwriting an existing note, when the target path is ambiguous, or before creating more than one MOC.
 - **CHECKPOINT** before deleting, moving, or renaming anything. Default is to leave the existing note structure untouched; a confirmed delete or move needs a recorded rollback path.
 - **CHECKPOINT** before a MOC set larger than three, with the reason for each extra note.
 

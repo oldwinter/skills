@@ -18,9 +18,9 @@ npx --yes skills@latest add oldwinter/skills --skill done change-evidence
 npx --yes skills@latest add oldwinter/skills --skill to-note vault-moc canvas-atlas --global --agent claude-code --full-depth
 ```
 
-- `done` 只在显式 `/done` 或 `$done` 时使用；安装后不要去掉它的 `disable-model-invocation: true`。
+- 下方 **手动引用** 类 skill（如 `done`、`oldwinter-mode`、`agent-autoresearch`、`loop-*` 等）只在显式 `/name` 或 `$name` 时触发；安装后不要去掉它们的 `disable-model-invocation: true`。
 - `tdd-pstack` / `teach-pstack` 是上游 `tdd` / `teach` 的改名 fork，和同名上游能力二选一，不要同时安装。
-- 装完在新会话里确认目标 skills 目录下有该 skill；模型上下文里看不到 `done` 属于预期。
+- 装完在新会话里确认目标 skills 目录下有该 skill；模型自动上下文里看不到手动引用类 skill 属于预期。
 
 ### Loop 套装（唯一要整组装的一组）
 
@@ -42,7 +42,7 @@ python3 .claude/skills/loop-kit/scripts/loopkit.py doctor
 ```text
 /loop 30m /loop-triage-github
 /loop 60m /loop-watch-social
-/loop /loop-nightly-review
+/loop 24h /loop-nightly-review
 ```
 
 调度器换成别的 harness 也行，见 `loop-kit/references/harnesses.md`（Claude Code `/loop`、DSH 定时任务、cron、systemd、任务计划程序）。
@@ -62,7 +62,7 @@ python3 .claude/skills/loop-kit/scripts/loopkit.py doctor
 - **ci-speed** — 审计 CI 的 queue/setup/work 三段耗时，再按数据削掉最大的一段：runner 与 job 图、更快的 lint/typecheck、测试分片、cache 预热、只跑受影响范围；附 `scripts/ci_audit.py`。
 - **longform-fiction** — 长篇小说规划、起草与扩写：故事圣经、章节合同、并行写手、连续性合并、字数验收门。
 - **tdd-pstack** — pstack 的 bug 修复 TDD：先写失败的回归测试再修（pstack-claude `tdd` 的改名 fork；与上游 `tdd` 二选一安装）。
-- **teach-pstack** — pstack 的 teach：借 `how` 和 `why` 把代码讲明白（pstack-claude `teach` 的改名 fork；与上游 `teach` 二选一安装）。
+- **teach-pstack** — pstack 的 teach：借 `how`、`why` 与 `unslop` 把代码讲明白（pstack-claude `teach` 的改名 fork；与上游 `teach` 二选一安装）。
 - **windows-leftover-cleanup** — 清理已卸载软件或已消失磁盘留下的 Windows 残留：卸载项、Steam 库配置、防火墙规则、服务注册、文件关联、路径缓存和空目录。
 - **canvas-atlas** — 把代码仓库、笔记或研究材料整理成可逐层阅读的 Obsidian Canvas 知识地图。
 - **to-note** — 把内容存成 Obsidian 库里的 Markdown 笔记。
@@ -71,8 +71,8 @@ python3 .claude/skills/loop-kit/scripts/loopkit.py doctor
 
 ### 手动引用（只在显式 `/name` 或 `$name` 时触发）
 
-- **done** — 收尾一次改动：验证、提交、开并合并 PR/MR、对齐 issue（只在 `$done` / `/done` 时用）。
-- **oldwinter-mode** — oldwinter 的 agent 工作风格：极简中文指令、端到端执行、外科手术式改动、证据驱动验证与真源纪律（只在 `/oldwinter-mode` / `$oldwinter-mode` 时用）。
+- **done** — 收尾一次改动：验证、提交、开并合并 PR/MR、对齐 issue。
+- **oldwinter-mode** — oldwinter 的 agent 工作风格：极简中文指令、端到端执行、外科手术式改动、证据驱动验证与真源纪律。
 - **deck-style-gallery** — 把一套中英双语 PPT 做成 HTML→PNG：先出第 1 页约 10 种风格让你挑，再把选中的风格做满全部页并打包 PPTX。用 Opus 5.5 效果最好，在 Codex 里用时记得切模型。
 - **add-just-doctor** — 给仓库加 `just doctor`，检查本地 env 文件和它依赖的服务。
 - **agent-autoresearch** — 与 harness 无关的 autoresearch 循环：改、量、留或回退、记录。
@@ -130,13 +130,13 @@ git checkout archive/2026-10-13 -- <path>
 ## 校验
 
 ```bash
-just check-all   # 全部门禁：check + test-skills，提 PR 前跑这个
-just check        # README 列表、frontmatter/描述/相对链接/openai.yaml/个人路径审计 + 脚本夹具测试
+just check-all   # 全部门禁：check + doctor + test-skills，提 PR 前跑这个
+just check        # README 列表与分组、frontmatter/描述/全量相对链接/openai.yaml/个人路径/脚本测试覆盖审计 + 纯 Python 夹具测试
 just doctor       # 本地工具链健康：python3 / bash / git / just / CLAUDE.md 符号链接
-just test-skills  # 运行 justfile 登记的所有 skill unittest 套件
+just test-skills  # 通过 scripts/run-skill-tests 自动发现并运行所有 skill unittest 套件
 ```
 
-`doctor` 每行一个检查项，状态为 `PASS` / `WARN` / `FAIL` / `SKIP`；有任何 `FAIL` 时退出码非零。`bash` 行会显示实际解析到的路径：Windows 上跑 `scripts/test-*` 用 Git Bash，WSL 的 `bash` 不共享文件系统。本仓库没有本地环境文件和环境化服务，对应行恒为 `SKIP`。
+`doctor` 每行一个检查项，状态为 `PASS` / `WARN` / `FAIL` / `SKIP`；有任何 `FAIL` 时退出码非零。`scripts/test-*` 已改为纯 Python（不再依赖 bash），但 `bash` 行仍会检查本机解析路径：Windows 上使用 skill hook 或 shell launcher 时需用 Git Bash，WSL 的 `bash` 不共享文件系统会触发 `WARN`。本仓库没有本地环境文件和环境化服务，对应行恒为 `SKIP`。
 
 ## License
 

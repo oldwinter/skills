@@ -4,7 +4,7 @@ The method is harness-neutral because every harness offers the two things it nee
 
 ## Install and invoke
 
-The skill is a plain Agent Skills directory, so any harness that reads `SKILL.md` folders can load it. Install it with `npx skills add oldwinter/skills --skill agent-autoresearch -g`, or link or copy the folder into a skills directory:
+The skill is a plain Agent Skills directory, so any harness that reads `SKILL.md` folders can load it. Install it with `npx --yes skills@latest add oldwinter/skills --skill agent-autoresearch --global`, or link or copy the folder into a skills directory:
 
 | Harness | User skills directory | Project directory | Explicit invocation |
 |---|---|---|---|

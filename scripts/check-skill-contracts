@@ -1,251 +1,163 @@
 #!/usr/bin/env python3
-"""Audit SKILL.md contracts, agents/openai.yaml metadata, and personal device paths.
+"""Audit SKILL.md contracts, agents/openai.yaml metadata, links, and personal paths.
 
 Usage: check-skill-contracts [REPO]
 
 REPO defaults to the repository root inferred from this script's location, so
 fixture trees can be audited by passing an explicit path. Paths with a hidden
-leading-dot component relative to REPO (`.git`, `.scratch`, ...) are local
-scratch state rather than publishable repo content; they are pruned before the
-scan instead of being walked. Inline Markdown links are checked; links inside
-fenced code blocks are documentation examples, not live links.
+leading-dot component relative to REPO (`.git`, `.scratch`, `.claude`, ...) are
+local scratch or project-local tooling rather than published content; they are
+pruned before the scan. Relative Markdown links are checked across all published
+Markdown files (links inside fenced code blocks and inline code spans are ignored).
 """
 
 from __future__ import annotations
 
-import os
 import re
 import sys
-from collections.abc import Iterator
 from pathlib import Path
-from urllib.parse import unquote
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import skill_repo  # noqa: E402
 
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-MANUAL_RE = re.compile(r"^disable-model-invocation:[ \t]*(.*)$", re.MULTILINE)
-FENCE_RE = re.compile(r"^\s*(```|~~~)")
-LINK_RE = re.compile(r"\[[^\]]*\]\(\s*([^)\s]+)(?:\s+[^)]*)?\)")
-SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
-DESCRIPTION_LIMIT = 1024
-BLOCK_SCALARS = (">", ">-", ">+", "|", "|-", "|+")
-
-# Personal home directories on macOS, Linux, and Windows. The general macOS
-# form covers the owner account names the old check hardcoded. `~`, `$HOME`,
-# and documented public runtime paths are portable notation, not device paths,
-# so they stay allowed.
+# Personal home directories on macOS, Linux, and Windows. `~`, `$HOME`, and
+# documented public runtime paths stay allowed.
 PERSONAL_PATH_RE = re.compile(
     r"/Users/[A-Za-z0-9._-]+(?:/|\b)"
     r"|/home/[A-Za-z0-9._-]+(?:/|\b)"
     r"|[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9._-]+"
 )
 
-FAILURES: list[str] = []
+# User-invoked skills keep a human-facing summary with trigger phrasing stripped (AGENTS.md).
+MANUAL_TRIGGER_RE = re.compile(r"\bmanual invocation only\b|\buse\s+(?:when|for|to)\b", re.IGNORECASE)
 
 
-def fail(message: str) -> None:
-    FAILURES.append(message)
-
-
-def hidden(name: str) -> bool:
-    return name.startswith(".")
-
-
-def public_files(repo: Path) -> Iterator[Path]:
-    """Files under repo with no hidden path component (local scratch pruned)."""
-    for dirpath, dirnames, filenames in os.walk(repo):
-        dirnames[:] = [name for name in dirnames if not hidden(name)]
-        for filename in filenames:
-            if not hidden(filename):
-                yield Path(dirpath) / filename
-
-
-def skill_files(repo: Path) -> Iterator[Path]:
-    for path in public_files(repo):
-        if path.name == "SKILL.md" and path.parent != repo:
-            yield path
-
-
-def read_text(path: Path) -> str | None:
-    try:
-        return path.read_text(encoding="utf-8")
-    except (UnicodeDecodeError, OSError):
-        return None
-
-
-def prose(content: str) -> str:
-    """Content minus fenced code blocks: example links are not real links."""
-    lines: list[str] = []
-    fenced = False
-    for line in content.splitlines():
-        if FENCE_RE.match(line):
-            fenced = not fenced
-            continue
-        if not fenced:
-            lines.append(line)
-    return "\n".join(lines)
-
-
-def relative_target(target: str) -> str | None:
-    """Return the local path of a Markdown link target, or None to ignore it."""
-    if not target or target.startswith("#"):
-        return None
-    if "<" in target or ">" in target:
-        return None  # placeholder such as references/<name>.md
-    if SCHEME_RE.match(target) or target.startswith("/"):
-        return None  # absolute URL or absolute filesystem path
-    local = target.split("#", 1)[0].split("?", 1)[0]
-    return unquote(local) if local else None
-
-
-def check_relative_links(skill_file: Path, rel: Path, content: str) -> None:
-    for match in LINK_RE.finditer(prose(content)):
-        target = relative_target(match.group(1))
-        if target is None:
-            continue
-        if not (skill_file.parent / target).exists():
-            fail(f"missing relative link: {rel}: {match.group(1)}")
-
-
-def check_skill(skill_file: Path, rel: Path) -> bool | None:
-    """Validate SKILL.md; return True when the skill is user-invoked
-    (`disable-model-invocation: true`), False when model-invoked, or None
-    when a fatal frontmatter error already failed the file."""
-    content = skill_file.read_text(encoding="utf-8")
-    if not content.startswith("---\n"):
-        fail(f"missing frontmatter: {rel}")
-        return
-    end = content.find("\n---", 4)
-    if end < 0:
-        fail(f"unterminated frontmatter: {rel}")
-        return
-    block = content[4:end]
-    name = re.search(r"^name:\s*['\"]?([^'\"\n]+)['\"]?\s*$", block, re.MULTILINE)
-    if not name:
-        fail(f"missing or multiline name: {rel}")
-    else:
-        value = name.group(1)
-        if value != skill_file.parent.name:
-            fail(f"frontmatter name mismatch: {rel}: {value} != {skill_file.parent.name}")
-        if not NAME_RE.match(value):
-            fail(f"invalid skill name: {rel}: {value}")
-    desc = re.search(r"^description:[ \t]*(.*)$", block, re.MULTILINE)
-    if not desc or not desc.group(1).strip():
-        fail(f"missing description: {rel}")
-        return
-    raw = desc.group(1).strip()
-    quoted = len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'"
-    value = raw[1:-1] if quoted else raw
-    if not value:
-        fail(f"missing description: {rel}")
-    elif value.split()[0] in BLOCK_SCALARS:
-        fail(f"block-scalar description: {rel}")
-    elif not quoted and ": " in value:
-        # A plain YAML scalar cannot contain ": ": the value parses as a nested
-        # mapping, and the skills CLI skips the whole skill without failing the
-        # install, so it disappears silently. Quote the description instead.
-        fail(f"unquoted description with ': ' (invalid YAML, skipped by installers): {rel}")
-    elif "<" in value or ">" in value:
-        fail(f"angle bracket in description: {rel}")
-    elif len(value) > DESCRIPTION_LIMIT:
-        fail(f"description too long: {rel}: {len(value)} > {DESCRIPTION_LIMIT} chars")
-    manual = False
-    marker = MANUAL_RE.search(block)
-    if marker:
-        if marker.group(1).strip().strip("'\"").lower() != "true":
-            fail(f"disable-model-invocation must be true when present: {rel}")
-        else:
-            manual = True
-    check_relative_links(skill_file, rel, content)
-    return manual
-
-
-def parse_yaml_subset(text: str) -> dict | None:
-    """Parse the agents/openai.yaml subset: nested mappings, scalars, comments.
-
-    Returns nested dicts, or None when a line falls outside the subset (tabs,
-    list items, multiline scalars). The file is harness-advisory metadata and
-    stays deliberately flat, so the subset is the contract.
-    """
-    root: dict = {}
-    stack: list[tuple[int, dict]] = [(-1, root)]
-    for line in text.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if "\t" in line:
-            return None
-        match = re.match(r"^ *([A-Za-z0-9_-]+):(?:[ \t]+(.*))?$", line)
-        if not match:
-            return None
-        indent = len(line) - len(line.lstrip())
-        while indent <= stack[-1][0]:
-            stack.pop()
-        if not stack:
-            return None
-        key, value = match.group(1), match.group(2)
-        if value:
-            stack[-1][1][key] = value.strip()
-        else:
-            child: dict = {}
-            stack[-1][1][key] = child
-            stack.append((indent, child))
-    return root
-
-
-def check_openai_yaml(skill_file: Path, rel: Path, manual: bool | None) -> None:
-    """Validate agents/openai.yaml when present: it must parse and advertise
-    the skill's display name, default prompt, and implicit-invocation policy.
-    The policy must agree with the SKILL.md marker: a user-invoked skill sets
-    both, a model-invoked skill sets neither."""
+def check_openai_yaml(skill_file: Path, rel: Path, manual: bool | None) -> list[str]:
+    """Validate agents/openai.yaml when present (and require it for user-invoked skills)."""
+    errors: list[str] = []
     yaml_path = skill_file.parent / "agents" / "openai.yaml"
+    label = f"{rel.parent.as_posix()}/agents/openai.yaml"
     if not yaml_path.is_file():
         if manual:
-            fail(
+            errors.append(
                 "user-invoked skill needs agents/openai.yaml with "
-                f"policy.allow_implicit_invocation: false: {rel.parent}/agents/openai.yaml"
+                f"policy.allow_implicit_invocation: false: {label}"
             )
-        return
-    label = f"{rel.parent}/agents/openai.yaml"
-    data = parse_yaml_subset(read_text(yaml_path) or "")
+        return errors
+
+    text, read_err = skill_repo.read_utf8_strict(yaml_path)
+    if read_err is not None or text is None:
+        errors.append(f"unreadable agents/openai.yaml ({read_err}): {label}")
+        return errors
+
+    data, parse_err = skill_repo.parse_openai_yaml_subset(text)
     if data is None:
-        fail(f"invalid agents/openai.yaml (nested mappings and scalars only): {label}")
-        return
+        errors.append(f"invalid agents/openai.yaml ({parse_err}): {label}")
+        return errors
+
     interface = data.get("interface")
     interface = interface if isinstance(interface, dict) else {}
     policy = data.get("policy")
     policy = policy if isinstance(policy, dict) else {}
+
     for key in ("display_name", "short_description", "default_prompt"):
-        if not interface.get(key):
-            fail(f"agents/openai.yaml missing interface.{key}: {label}")
-    prompt = interface.get("default_prompt") or ""
-    if prompt and f"${skill_file.parent.name}" not in prompt:
-        fail(f"agents/openai.yaml default_prompt does not invoke ${skill_file.parent.name}: {label}")
-    flag = str(policy.get("allow_implicit_invocation", "")).strip("\"' ").lower()
+        val = interface.get(key)
+        if not isinstance(val, str) or not val.strip():
+            errors.append(f"agents/openai.yaml missing interface.{key}: {label}")
+
+    prompt = interface.get("default_prompt")
+    if isinstance(prompt, str) and prompt.strip():
+        token_re = re.compile(rf"\${re.escape(skill_file.parent.name)}(?![A-Za-z0-9_-])")
+        if not token_re.search(prompt):
+            errors.append(
+                f"agents/openai.yaml default_prompt does not invoke ${skill_file.parent.name}: {label}"
+            )
+
+    raw_flag = policy.get("allow_implicit_invocation")
+    flag = raw_flag.strip().lower() if isinstance(raw_flag, str) else ""
     if flag not in ("true", "false"):
-        fail(f"agents/openai.yaml policy.allow_implicit_invocation must be true or false: {label}")
-        return
+        errors.append(f"agents/openai.yaml policy.allow_implicit_invocation must be true or false: {label}")
+        return errors
+
     if manual is not None and manual != (flag == "false"):
-        fail(
+        errors.append(
             "invocation markers disagree (SKILL.md disable-model-invocation vs "
             f"agents/openai.yaml policy.allow_implicit_invocation): {label}"
         )
+    return errors
 
 
-def check_personal_paths(repo: Path) -> None:
-    for path in public_files(repo):
-        content = read_text(path)
-        if content is not None and PERSONAL_PATH_RE.search(content):
-            fail(f"personal machine path: {path.relative_to(repo)}")
+SCRIPT_EXTS = frozenset({".py", ".cjs", ".mjs", ".js", ".sh", ".ps1"})
 
 
-def main() -> int:
-    repo = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[1]
-    for skill_file in skill_files(repo):
+def check_script_tests(skill_dir: Path, rel_dir: str) -> list[str]:
+    """Require every skill shipping code under scripts/ to also ship tests/test_*.py."""
+    scripts_dir = skill_dir / "scripts"
+    if not scripts_dir.is_dir():
+        return []
+    has_code = any(
+        p.is_file() and p.suffix.lower() in SCRIPT_EXTS
+        for p in scripts_dir.rglob("*")
+        if "__pycache__" not in p.parts
+    )
+    if not has_code:
+        return []
+    tests_dir = skill_dir / "tests"
+    if not tests_dir.is_dir() or not list(tests_dir.glob("test_*.py")):
+        return [
+            f"script-bearing skill missing tests/test_*.py: {rel_dir}/scripts"
+        ]
+    return []
+
+
+def check(repo: Path) -> list[str]:
+    """Audit repo and return sorted list of contract failure messages."""
+    failures: list[str] = []
+    skill_dirs = skill_repo.discover_skills(repo)
+
+    # Reject duplicate skill names across directories
+    seen_names: dict[str, list[Path]] = {}
+    for skill_dir in skill_dirs:
+        seen_names.setdefault(skill_dir.name, []).append(skill_dir)
+    for name, paths in sorted(seen_names.items()):
+        if len(paths) > 1:
+            joined = ", ".join(p.relative_to(repo).as_posix() for p in paths)
+            failures.append(f"duplicate skill name '{name}': {joined}")
+
+    for skill_dir in skill_dirs:
+        skill_file = skill_dir / "SKILL.md"
         rel = skill_file.relative_to(repo)
-        manual = check_skill(skill_file, rel)
-        check_openai_yaml(skill_file, rel, manual)
-    check_personal_paths(repo)
-    if FAILURES:
-        for message in sorted(FAILURES):
+        content, read_err = skill_repo.read_utf8_strict(skill_file)
+        if read_err is not None or content is None:
+            failures.append(f"unreadable SKILL.md ({read_err}): {rel.as_posix()}")
+            continue
+        fm = skill_repo.parse_skill_frontmatter(content, skill_dir.name, rel)
+        failures.extend(fm.errors)
+        if fm.manual and fm.description and MANUAL_TRIGGER_RE.search(fm.description):
+            failures.append(
+                f"user-invoked skill description should strip trigger phrasing: {rel.as_posix()}"
+            )
+        failures.extend(check_openai_yaml(skill_file, rel, fm.manual))
+        failures.extend(check_script_tests(skill_dir, skill_dir.relative_to(repo).as_posix()))
+
+    for path in skill_repo.iter_public_files(repo):
+        content = skill_repo.read_utf8_optional(path)
+        if content is None:
+            continue
+        if path.suffix.lower() == ".md":
+            failures.extend(skill_repo.check_markdown_links(path, repo, content))
+        if PERSONAL_PATH_RE.search(content):
+            failures.append(f"personal machine path: {path.relative_to(repo).as_posix()}")
+
+    return sorted(failures)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    repo = Path(args[0]).resolve() if args else Path(__file__).resolve().parents[1]
+    failures = check(repo)
+    if failures:
+        for message in failures:
             print(message, file=sys.stderr)
         return 1
     print("check-skill-contracts: audited skill contracts pass.")

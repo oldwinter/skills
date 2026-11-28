@@ -13,6 +13,7 @@ Standard library only; Windows and POSIX.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -31,10 +32,6 @@ EXIT_USAGE = 2
 EXIT_STATE = 3
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
-# The directory the four skills are installed into: the loop-kit skill's own
-# parent, which is where the sibling tick skills live. It is the repository root
-# only inside the skills library; in a target project it is
-# `<repo>/.claude/skills`.
 SUITE_ROOT = SKILL_ROOT.parent
 TEMPLATES_DIR = SKILL_ROOT / "templates"
 BLOCK_BEGIN = "<!-- loop-kit:begin -->"
@@ -56,7 +53,7 @@ CONFIG_TEMPLATE: dict = {
     "version": 1,
     "project": None,
     "repo": None,
-    "defaultBranch": "main",
+    "defaultBranch": None,
     "stateDir": None,
     "lessonsPath": "LESSONS.md",
     "rulesPath": ".agents/rules/acceptance.md",
@@ -93,7 +90,7 @@ def expand_state_dir(value: str) -> Path:
 # --------------------------------------------------------------------------
 
 
-def git(args: list[str], repo_root: Path, check: bool = False) -> subprocess.CompletedProcess:
+def git(args: list[str], repo_root: Path) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(
             ["git", *args],
@@ -105,8 +102,6 @@ def git(args: list[str], repo_root: Path, check: bool = False) -> subprocess.Com
             timeout=30,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        if check:
-            raise UsageError(f"git {' '.join(args)} failed: {error}") from error
         return subprocess.CompletedProcess(["git", *args], 1, "", str(error))
 
 
@@ -121,9 +116,11 @@ def parse_remote(url: str) -> str | None:
     """``owner/name`` from an https, ssh or scp-style remote URL."""
     if not url:
         return None
-    text = url.strip()
+    text = url.strip().rstrip("/")
+    if re.match(r"^[A-Za-z]:[/\\]", text):
+        return None  # Windows drive path, not an scp remote
     if text.endswith(".git"):
-        text = text[: -len(".git")]
+        text = text[: -len(".git")].rstrip("/")
     if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", text):
         parts = [part for part in text.split("://", 1)[1].split("/") if part]
         if len(parts) < 3:
@@ -163,19 +160,19 @@ def load_config(repo_root: Path) -> dict | None:
 
 
 def build_config(existing: dict | None, args: argparse.Namespace, repo_root: Path) -> dict:
-    config = dict(CONFIG_TEMPLATE)
-    config["loops"] = {name: dict(values) for name, values in LOOP_DEFAULTS.items()}
+    config = copy.deepcopy(CONFIG_TEMPLATE)
+    config["loops"] = {name: copy.deepcopy(values) for name, values in LOOP_DEFAULTS.items()}
     if existing:
         for key, value in existing.items():
-            config[key] = value
+            config[key] = copy.deepcopy(value)
         loops = existing.get("loops")
         if isinstance(loops, dict):
-            merged = {name: dict(values) for name, values in LOOP_DEFAULTS.items()}
+            merged = {name: copy.deepcopy(values) for name, values in LOOP_DEFAULTS.items()}
             for name, values in loops.items():
                 if isinstance(values, dict) and isinstance(merged.get(name), dict):
-                    merged[name].update(values)
+                    merged[name].update(copy.deepcopy(values))
                 else:
-                    merged[name] = values
+                    merged[name] = copy.deepcopy(values)
             config["loops"] = merged
 
     detected = remote_repo(repo_root)
@@ -219,10 +216,33 @@ def build_config(existing: dict | None, args: argparse.Namespace, repo_root: Pat
     if not isinstance(config.get("trustedLogins"), list):
         config["trustedLogins"] = list(CONFIG_TEMPLATE["trustedLogins"])
     try:
+        window = int(config.get("windowDays") or 3)
+        config["windowDays"] = window if window >= 1 else 3
+    except (TypeError, ValueError):
+        config["windowDays"] = 3
+    try:
         config["version"] = int(config.get("version") or 1)
     except (TypeError, ValueError):
         config["version"] = 1
     return config
+
+
+def resolve_config(config: dict, repo_root: Path) -> dict:
+    """Return a copy of config with defaults, git remote, and ~ in stateDir resolved."""
+    resolved = copy.deepcopy(config)
+    if not resolved.get("repo"):
+        detected = remote_repo(repo_root)
+        if detected:
+            resolved["repo"] = detected
+    if not resolved.get("project"):
+        resolved["project"] = (
+            str(resolved["repo"]).split("/")[-1] if resolved.get("repo") else repo_root.resolve().name
+        )
+    if not resolved.get("defaultBranch"):
+        resolved["defaultBranch"] = current_branch(repo_root) or "main"
+    raw_state = resolved.get("stateDir") or default_state_dir(str(resolved["project"]))
+    resolved["stateDir"] = str(expand_state_dir(str(raw_state)))
+    return resolved
 
 
 # --------------------------------------------------------------------------
@@ -262,7 +282,6 @@ def render_template(text: str, config: dict) -> str:
         "lessonsPath": str(config.get("lessonsPath") or "LESSONS.md"),
         "rulesPath": str(config.get("rulesPath") or ".agents/rules/acceptance.md"),
         "agentsPath": str(config.get("agentsPath") or "AGENTS.md"),
-        "skillRoot": "loop-kit",
     }
     for key, value in values.items():
         text = text.replace("{{" + key + "}}", value)
@@ -286,13 +305,14 @@ def update_agents_block(repo_root: Path, config: dict, templates_dir: Path | Non
     path = Path(repo_root) / str(config.get("agentsPath") or "AGENTS.md")
     existing = ""
     if path.exists():
-        existing = path.read_text(encoding="utf-8")
+        existing = path.read_text(encoding="utf-8-sig")
     pattern = re.compile(
         re.escape(BLOCK_BEGIN) + r".*?" + re.escape(BLOCK_END),
         re.DOTALL,
     )
-    if pattern.search(existing):
-        if pattern.search(existing).group(0) == marked:
+    match = pattern.search(existing)
+    if match:
+        if match.group(0) == marked:
             return False, f"{path} block already current"
         updated = pattern.sub(lambda _match: marked, existing, count=1)
     elif existing:
@@ -332,12 +352,14 @@ def run_gh(args: list[str], timeout: int = 30) -> tuple[int, str, str]:
     return result.returncode, result.stdout or "", result.stderr or ""
 
 
+_DEFAULT_RUN_GH = run_gh
+
+
 def gh_version(runner=None) -> tuple[bool, str]:
-    if runner is None:
-        if not shutil.which("gh"):
-            return False, "gh is not on PATH"
-        runner = globals()["run_gh"]
-    code, stdout, stderr = runner(["--version"])
+    active_runner = runner or globals()["run_gh"]
+    if active_runner is _DEFAULT_RUN_GH and not shutil.which("gh"):
+        return False, "gh is not on PATH"
+    code, stdout, stderr = active_runner(["--version"])
     if code != 0:
         first = (stderr.strip().splitlines() or ["no output"])[0]
         return False, f"gh --version exited {code}: {first[:120]}"
@@ -346,11 +368,10 @@ def gh_version(runner=None) -> tuple[bool, str]:
 
 
 def gh_login(runner=None) -> tuple[bool, str]:
-    if runner is None:
-        if not shutil.which("gh"):
-            return False, "gh is not on PATH"
-        runner = globals()["run_gh"]
-    code, stdout, stderr = runner(["auth", "status"])
+    active_runner = runner or globals()["run_gh"]
+    if active_runner is _DEFAULT_RUN_GH and not shutil.which("gh"):
+        return False, "gh is not on PATH"
+    code, stdout, stderr = active_runner(["auth", "status"])
     text = (stdout or "") + (stderr or "")
     match = re.search(r"Logged in to [^\s]+ account ([^\s(]+)", text)
     if code == 0 and match:
@@ -396,21 +417,21 @@ def check_desk_renders(state_dir: Path) -> tuple[bool, str]:
     return True, f"renders into {desk}"
 
 
+def _is_inside(child: Path, parent: Path) -> bool:
+    try:
+        child.resolve().relative_to(parent.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def collect_checks(
     repo_root: Path,
     config: dict | None,
-    templates_dir: Path | None = None,
     runner=None,
     suite_root: Path | None = None,
 ) -> list[dict]:
-    """Check the install.
-
-    ``suite_root`` is where the sibling skills are installed: the parent of the
-    loop-kit skill directory itself, not the target repository. The two coincide
-    only inside the skills library, which is why the default is this file's own
-    grandparent.
-    """
-    runner = runner or globals()["run_gh"]
+    """Check the install."""
     checks: list[dict] = []
 
     version = sys.version_info
@@ -465,15 +486,21 @@ def collect_checks(
     else:
         checks.append(make_check("repo", "PASS", f"{configured} matches origin"))
 
-    state_dir = expand_state_dir(str((config or {}).get("stateDir") or default_state_dir("project")))
+    resolved_state = resolve_config(config, repo_root)["stateDir"] if config is not None else default_state_dir(repo_root.name)
+    state_dir = expand_state_dir(str(resolved_state))
+    state_inside_repo = config is not None and _is_inside(state_dir, repo_root)
     if config is None:
         checks.append(make_check("state dir", "SKIP", "no config to name the state dir"))
+    elif state_inside_repo:
+        checks.append(make_check("state dir", "FAIL", f"{state_dir} must live outside {repo_root}"))
     else:
         ok, detail = check_state_writable(state_dir)
         checks.append(make_check("state dir", "PASS" if ok else "FAIL", detail))
 
     if config is None:
         checks.append(make_check("desk renders", "SKIP", "no config to name the desk"))
+    elif state_inside_repo:
+        checks.append(make_check("desk renders", "SKIP", "state dir is inside the repository"))
     else:
         ok, detail = check_desk_renders(state_dir)
         checks.append(make_check("desk renders", "PASS" if ok else "FAIL", detail))
@@ -493,17 +520,22 @@ def collect_checks(
     if not agents_path.is_file():
         checks.append(make_check("AGENTS.md block", "FAIL", f"{agents_path} is missing"))
     else:
-        text = agents_path.read_text(encoding="utf-8")
-        if BLOCK_BEGIN in text and BLOCK_END in text:
-            checks.append(make_check("AGENTS.md block", "PASS", f"{agents_path} carries the loop-kit block"))
+        try:
+            text = agents_path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError) as error:
+            checks.append(make_check("AGENTS.md block", "FAIL", f"{agents_path} is unreadable: {error}"))
         else:
-            checks.append(make_check("AGENTS.md block", "FAIL", f"{agents_path} has no loop-kit block: run loopkit.py init"))
+            if BLOCK_BEGIN in text and BLOCK_END in text:
+                checks.append(make_check("AGENTS.md block", "PASS", f"{agents_path} carries the loop-kit block"))
+            else:
+                checks.append(make_check("AGENTS.md block", "FAIL", f"{agents_path} has no loop-kit block: run loopkit.py init"))
 
     suite_root = Path(suite_root) if suite_root else SUITE_ROOT
     for name, values in loops.items():
         if not isinstance(values, dict) or not values.get("enabled"):
             continue
-        directory = suite_root / LOOP_SKILL_DIRS.get(name, f"loop-{name}")
+        skill_dir_name = LOOP_SKILL_DIRS.get(name, f"loop-{name}")
+        directory = suite_root / skill_dir_name
         if (directory / "SKILL.md").is_file():
             checks.append(make_check(f"skill {name}", "PASS", str(directory)))
         else:
@@ -511,7 +543,7 @@ def collect_checks(
                 make_check(
                     f"skill {name}",
                     "FAIL",
-                    f"{directory} is missing: {install_command([LOOP_SKILL_DIRS.get(name, name)])}",
+                    f"{directory} is missing: {install_command([skill_dir_name])}",
                 )
             )
 
@@ -548,13 +580,21 @@ def cron_for_interval(interval: str) -> str:
     if not match:
         return f"# unknown interval {interval!r}: schedule this loop by hand"
     value, unit = int(match.group(1)), match.group(2)
+    if value <= 0:
+        return f"# unknown interval {interval!r}: interval must be positive"
     if unit == "m":
         if value < 60:
             return f"*/{value} * * * *"
-        return f"0 */{max(1, value // 60)} * * *"
+        if value % 60 == 0 and value // 60 < 24:
+            return f"0 */{value // 60} * * *"
+        return f"# non-cron interval {interval!r}: schedule this loop by hand"
     if unit == "h":
-        return f"0 */{value} * * *" if value < 24 else "0 3 * * *"
-    return "0 3 * * *"
+        if value < 24:
+            return f"0 */{value} * * *"
+        if value == 24:
+            return "0 3 * * *"
+        return f"# non-cron interval {interval!r}: schedule this loop by hand"
+    return "0 3 * * *" if value == 1 else f"0 3 */{value} * *"
 
 
 def scheduler_lines(config: dict) -> list[str]:
@@ -580,11 +620,7 @@ def install_command(skill_names: list[str]) -> str:
 
 
 def next_steps(config: dict, suite_root: Path) -> list[str]:
-    """What the user does next: install what is missing, then arm a scheduler.
-
-    ``suite_root`` is the directory the sibling skills are installed into — the
-    loop-kit skill's own parent — not the target repository.
-    """
+    """What the user does next: install what is missing, then arm a scheduler."""
     missing = [
         LOOP_SKILL_DIRS[name]
         for name in ("triage-github", "watch-social", "nightly-review")
@@ -633,7 +669,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     print("")
     suite_root = Path(args.suite_root).resolve() if args.suite_root else SUITE_ROOT
-    checks = collect_checks(repo_root, config, templates_dir, suite_root=suite_root)
+    checks = collect_checks(repo_root, config, suite_root=suite_root)
     print_checks(checks)
     failures = [check for check in checks if check["status"] == "FAIL"]
     print("")
@@ -666,7 +702,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     config = load_config(repo_root)
     if config is None:
         raise UsageError(f"{config_path(repo_root)} is missing: run loopkit.py init")
-    state_dir = expand_state_dir(str(config["stateDir"]))
+    resolved = resolve_config(config, repo_root)
+    state_dir = expand_state_dir(str(resolved["stateDir"]))
     desk = state_dir / "desk"
     cards: dict[str, int] = {}
     for path in sorted(desk.glob("*.json")) if desk.is_dir() else []:
@@ -675,13 +712,13 @@ def cmd_status(args: argparse.Namespace) -> int:
             status = str(payload.get("status") or "unknown")
             cards[status] = cards.get(status, 0) + 1
     locks = []
-    loops = config.get("loops") if isinstance(config.get("loops"), dict) else {}
+    loops = resolved.get("loops") if isinstance(resolved.get("loops"), dict) else {}
     for name in loops:
         locks.append(lockfile.lock_state(state_dir, str(name)))
     report = {
-        "project": config.get("project"),
-        "repo": config.get("repo"),
-        "defaultBranch": config.get("defaultBranch"),
+        "project": resolved.get("project"),
+        "repo": resolved.get("repo"),
+        "defaultBranch": resolved.get("defaultBranch"),
         "stateDir": str(state_dir),
         "configPath": str(config_path(repo_root)),
         "cards": cards,
@@ -722,19 +759,22 @@ def cmd_config(args: argparse.Namespace) -> int:
     config = load_config(repo_root)
     if config is None:
         raise UsageError(f"{config_path(repo_root)} is missing: run loopkit.py init")
-    print(json.dumps(config, indent=2, sort_keys=True))
+    resolved = resolve_config(config, repo_root)
+    print(json.dumps(resolved, indent=2, sort_keys=True))
     return EXIT_OK
 
 
 def cmd_lock(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     config = load_config(repo_root)
-    state_dir = expand_state_dir(
-        str((config or {}).get("stateDir") or default_state_dir(Path(repo_root).name))
-    )
+    resolved_state = resolve_config(config, repo_root)["stateDir"] if config is not None else default_state_dir(repo_root.name)
+    state_dir = expand_state_dir(str(resolved_state))
     name = args.name
     if args.action == "acquire":
         result = lockfile.acquire(state_dir, name, stale_seconds=args.stale_seconds)
+        if args.json:
+            print(json.dumps(result, indent=2, sort_keys=True, default=str))
+            return EXIT_OK if result["ok"] else EXIT_STATE
         if not result["ok"]:
             current = result.get("current") or {}
             payload = current.get("payload") or {}
@@ -756,6 +796,9 @@ def cmd_lock(args: argparse.Namespace) -> int:
         return EXIT_OK
     if args.action == "release":
         result = lockfile.release(state_dir, name)
+        if args.json:
+            print(json.dumps(result, indent=2, sort_keys=True, default=str))
+            return EXIT_OK if result["ok"] else EXIT_STATE
         if not result["ok"]:
             print(f"lock {name}: {result['reason']}", file=sys.stderr)
             return EXIT_STATE

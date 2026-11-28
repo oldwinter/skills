@@ -50,7 +50,7 @@ rule lives there; this table is the ledger.
 - <sha> (#PR): <what went wrong and what it cost>. Fixed in <sha>, when a later
   commit fixed it.
 - Done right: <sha> (#N) <what it did>.
-- Seen Nx (YYYY-MM-DD, YYYY-MM-DD).
+- Seen N× (YYYY-MM-DD, YYYY-MM-DD).
 ```
 
 - No evidence, no lesson. A lesson is general enough to recur and specific enough

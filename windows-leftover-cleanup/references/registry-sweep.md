@@ -96,12 +96,11 @@ A stopped kernel driver with a missing binary is safe to delete as a service. Al
 
 | Location | Where the path lives |
 | --- | --- |
-| `HKCU\...\Shell\MuiCache` | value *name*: `<path>.FriendlyAppName` |
+| `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache` | value *name*: `<path>.FriendlyAppName` |
 | `HKCU\...\Explorer\FeatureUsage\AppSwitched`, `AppBadgeUpdated` | value *name* |
 | `HKCU\System\GameConfigStore\Children\<guid>` | `MatchedExeFullPath` |
 | `HKCU\...\AppCompatFlags\Compatibility Assistant\Store` | `REG_BINARY`, value *name* is the path |
 | `HKCU\Control Panel\NotifyIconSettings\<id>` | `ExecutablePath` |
-| `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache` | same store as above |
 
 Delete the individual value or child key; never delete the parent store.
 

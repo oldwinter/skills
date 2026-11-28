@@ -12,6 +12,53 @@ from urllib.parse import urlsplit
 
 MAX_OUTPUT = 512_000
 
+LIVE_FAMILIES: tuple[str, ...] = ("lark", "gitlab", "github", "aws", "kube")
+
+LARK_SCOPES: dict[str, set[str]] = {
+    "lark-contact": {"contact:user:search"},
+    "lark-send": {"im:message", "im:message.send_as_user"},
+    "lark-groups": {"im:chat:read", "im:chat.members:read", "im:chat.members:write_only"},
+}
+
+PROBES: frozenset[str] = frozenset({
+    "local",
+    "manual",
+    *LARK_SCOPES.keys(),
+    "gitlab-read",
+    "gitlab-admin",
+    "github-org",
+    "aws-identity",
+    "kube-read",
+    "kube-write",
+})
+
+
+@dataclass(frozen=True)
+class ProbeConfig:
+    live: tuple[str, ...] = ()
+    gitlab_host: str | None = None
+    github_org: str | None = None
+    aws_profile: str | None = None
+    aws_account: str | None = None
+    kube_context: str | None = None
+    namespace: str | None = None
+    timeout: int = 15
+
+    @classmethod
+    def from_options(cls, options) -> ProbeConfig:
+        if isinstance(options, cls):
+            return options
+        return cls(
+            live=tuple(getattr(options, "live", ()) or ()),
+            gitlab_host=getattr(options, "gitlab_host", None),
+            github_org=getattr(options, "github_org", None),
+            aws_profile=getattr(options, "aws_profile", None),
+            aws_account=getattr(options, "aws_account", None),
+            kube_context=getattr(options, "kube_context", None),
+            namespace=getattr(options, "namespace", None),
+            timeout=int(getattr(options, "timeout", 15)),
+        )
+
 
 @dataclass(frozen=True)
 class Result:
@@ -61,37 +108,62 @@ def hostname(value) -> str | None:
         return None
 
 
+def _is_auth_denial_text(text: str) -> bool:
+    if not text:
+        return False
+    if re.search(r"\b(401|403|AccessDenied|Unauthorized|Forbidden)\b", text, re.I):
+        return True
+    try:
+        envelope = json.loads(text)
+    except ValueError:
+        return False
+    error = envelope.get("error") if isinstance(envelope, dict) else None
+    return isinstance(error, dict) and error.get("type") in ("authentication", "authorization")
+
+
 def failed(result: Result) -> Check:
     if result.failure:
         return Check("unverified", result.failure)
-    denied = re.search(r"\b(401|403|AccessDenied|Unauthorized|Forbidden)\b", result.stderr, re.I)
-    try:
-        envelope = json.loads(result.stderr)
-        error = envelope.get("error") if isinstance(envelope, dict) else None
-        denied = denied or (isinstance(error, dict) and error.get("type") in ("authentication", "authorization"))
-    except ValueError:
-        pass
-    return Check("denied" if denied else "unverified",
-                 "authentication-or-authorization-rejected" if denied else "command-failed")
+    denied = _is_auth_denial_text(result.stderr) or _is_auth_denial_text(result.stdout)
+    return Check(
+        "denied" if denied else "unverified",
+        "authentication-or-authorization-rejected" if denied else "command-failed",
+    )
+
+
+def _final_http_headers(raw: str) -> str:
+    """Return the header block of the final HTTP response (skipping 30x redirects)."""
+    normalized = raw.replace("\r\n", "\n")
+    blocks = normalized.split("\n\n")
+    header_block = blocks[0]
+    for block in blocks:
+        if re.match(r"^HTTP/\d", block):
+            header_block = block
+        else:
+            break
+    return header_block
 
 
 class Probes:
     def __init__(self, root: Path, options, runner=run_command):
-        self.root, self.options, self.runner = root, options, runner
+        self.root = root
+        self.config = ProbeConfig.from_options(options)
+        self.options = options
+        self.runner = runner
         self.cache: dict[tuple[str, ...], Result] = {}
         self.env = dict(os.environ)
         self.env.update(
             AWS_PAGER="", GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0",
             LARKSUITE_CLI_NO_UPDATE_NOTIFIER="1", LARKSUITE_CLI_NO_SKILLS_NOTIFIER="1",
         )
-        if options.aws_profile:
+        if self.config.aws_profile:
             for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN"):
                 self.env.pop(key, None)
 
     def command(self, *argv: str) -> Result:
         key = tuple(argv)
         if key not in self.cache:
-            self.cache[key] = self.runner(list(argv), self.root, self.options.timeout, self.env)
+            self.cache[key] = self.runner(list(argv), self.root, self.config.timeout, self.env)
         return self.cache[key]
 
     def json_command(self, *argv: str) -> tuple[dict | None, Check | None]:
@@ -112,7 +184,7 @@ class Probes:
         if probe == "manual":
             return Check("unverified", "requires-target-specific-access-review")
         family = probe.split("-")[0]
-        if family not in self.options.live:
+        if family not in self.config.live:
             return Check("unverified", "live-probe-not-selected")
         if family == "lark":
             return self.lark(probe)
@@ -130,6 +202,7 @@ class Probes:
         data, error = self.json_command("lark-cli", "auth", "status", "--json", "--verify")
         if error:
             return error
+        assert data is not None
         identities = data.get("identities")
         user = identities.get("user") if isinstance(identities, dict) else None
         if not isinstance(user, dict):
@@ -142,11 +215,7 @@ class Probes:
         if not isinstance(scope, str):
             return Check("unverified", "lark-user-scopes-unrecognized")
         scopes = set(scope.split())
-        required = {
-            "lark-contact": {"contact:user:search"},
-            "lark-send": {"im:message", "im:message.send_as_user"},
-            "lark-groups": {"im:chat:read", "im:chat.members:read", "im:chat.members:write_only"},
-        }[probe]
+        required = LARK_SCOPES[probe]
         identity = fingerprint(user["openId"])
         missing = sorted(required - scopes)
         if missing:
@@ -154,31 +223,34 @@ class Probes:
         return Check("verified", "user-identity-and-scopes-verified; resource-access-separate", identity)
 
     def gitlab(self, probe: str) -> Check:
-        expected = self.options.gitlab_host
+        expected = self.config.gitlab_host
         if not expected:
             return Check("unverified", "supply-expected-gitlab-host")
+        expected_lower = expected.lower()
         remote = self.command("git", "remote", "get-url", "origin")
         if remote.code:
             return failed(remote)
         value = remote.stdout.strip()
         host = hostname(value) if "://" in value else value.split("@")[-1].split(":")[0]
-        if host != expected:
+        if not host or host.lower() != expected_lower:
             return Check("denied", "gitlab-repository-target-mismatch")
         user, error = self.json_command("glab", "api", "user")
         if error:
             return error
-        if hostname(user.get("web_url")) != expected:
+        assert user is not None
+        api_host = hostname(user.get("web_url"))
+        if not api_host or api_host.lower() != expected_lower:
             return Check("denied", "gitlab-api-target-mismatch")
         if user.get("state") != "active" or type(user.get("id")) is not int:
             return Check("denied", "gitlab-user-not-active")
-        identity = fingerprint(str(user["id"]) + "@" + expected)
+        identity = fingerprint(str(user["id"]) + "@" + expected_lower)
         if probe == "gitlab-read":
             return Check("unverified", "identity-verified; project-role-and-token-scope-not-checked", identity)
         _, error = self.json_command("glab", "api", "application/settings")
         if error:
             return Check(error.status, "gitlab-admin-check: " + error.reason, identity)
         token, error = self.json_command("glab", "api", "personal_access_tokens/self")
-        if error or token.get("active") is not True or token.get("revoked") is not False:
+        if error or token is None or token.get("active") is not True or token.get("revoked") is not False:
             return Check("unverified", "admin-read-verified; token-write-scope-unverified", identity)
         if type(token.get("user_id")) is not int or token["user_id"] != user["id"]:
             return Check("unverified", "admin-read-verified; token-owner-unverified", identity)
@@ -187,12 +259,13 @@ class Probes:
         return Check("verified", "admin-read-and-api-scope-verified; no-user-created", identity)
 
     def github(self) -> Check:
-        org = self.options.github_org
+        org = self.config.github_org
         if not org:
             return Check("unverified", "supply-expected-github-organization")
         user, error = self.json_command("gh", "api", "--hostname", "github.com", "user")
         if error:
             return error
+        assert user is not None
         if type(user.get("id")) is not int:
             return Check("unverified", "github-user-identity-missing")
         identity = fingerprint(str(user["id"]) + "@github")
@@ -201,6 +274,7 @@ class Probes:
         )
         if error:
             return Check(error.status, error.reason, identity)
+        assert member is not None
         organization = member.get("organization")
         if not isinstance(organization, dict) or not isinstance(organization.get("login"), str):
             return Check("unverified", "github-membership-response-shape-unrecognized", identity)
@@ -211,7 +285,7 @@ class Probes:
         response = self.command("gh", "api", "--hostname", "github.com", "--include", "user")
         if response.code:
             return Check("unverified", "organization-role-verified; token-scope-unverified", identity)
-        headers = response.stdout.split("\r\n\r\n", 1)[0].split("\n\n", 1)[0]
+        headers = _final_http_headers(response.stdout)
         match = re.search(r"^x-oauth-scopes:\s*(.*)$", headers, re.I | re.M)
         scopes = {s.strip() for s in match.group(1).split(",")} if match else set()
         if "admin:org" not in scopes:
@@ -219,14 +293,15 @@ class Probes:
         return Check("verified", "owner-role-and-org-write-scope-verified; no-invitation-sent", identity)
 
     def aws(self) -> Check:
-        if not self.options.aws_profile or not self.options.aws_account:
+        if not self.config.aws_profile or not self.config.aws_account:
             return Check("unverified", "supply-aws-profile-and-expected-account")
         data, error = self.json_command(
-            "aws", "sts", "get-caller-identity", "--profile", self.options.aws_profile, "--output", "json"
+            "aws", "sts", "get-caller-identity", "--profile", self.config.aws_profile, "--output", "json"
         )
         if error:
             return error
-        if data.get("Account") != self.options.aws_account:
+        assert data is not None
+        if data.get("Account") != self.config.aws_account:
             return Check("denied", "aws-account-mismatch")
         if not isinstance(data.get("Arn"), str) or not data["Arn"]:
             return Check("unverified", "aws-identity-missing")
@@ -234,20 +309,26 @@ class Probes:
                      fingerprint(data["Arn"]))
 
     def kube(self, probe: str) -> Check:
-        context, namespace = self.options.kube_context, self.options.namespace
+        context, namespace = self.config.kube_context, self.config.namespace
         if not context or not namespace:
             return Check("unverified", "supply-explicit-kube-context-and-namespace")
         checks = [("get", "pods"), ("list", "deployments.apps"), ("get", "pods", "--subresource=log")]
         if probe == "kube-write":
             checks = [("patch", "deployments.apps"), ("create", "configmaps"), ("patch", "configmaps")]
+        req_timeout = f"--request-timeout={min(self.config.timeout, 5)}s"
         for verb, resource, *flags in checks:
             result = self.command(
-                "kubectl", f"--context={context}", f"--namespace={namespace}", "--request-timeout=5s",
+                "kubectl", f"--context={context}", f"--namespace={namespace}", req_timeout,
                 "auth", "can-i", verb, resource, *flags,
             )
             answer = result.stdout.strip()
             if answer == "no":
                 return Check("denied", "kubernetes-rbac-denied: " + " ".join((verb, resource, *flags)))
-            if result.code or answer != "yes":
+            if result.code:
+                err_check = failed(result)
+                if err_check.status == "denied":
+                    return err_check
+                return Check("unverified", "kubernetes-authorization-check-inconclusive")
+            if answer != "yes":
                 return Check("unverified", "kubernetes-authorization-check-inconclusive")
         return Check("verified", "listed-rbac-actions-allowed; admission-and-execution-approval-separate")

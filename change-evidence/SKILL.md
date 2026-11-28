@@ -1,6 +1,6 @@
 ---
 name: change-evidence
-description: "Capture and deliver screen-recorded evidence for UI/UX, frontend, visual, responsive, accessibility, interaction, or animation changes and their bug fixes, covering the baseline or reproduction, changed behavior, and acceptance results."
+description: "Capture and deliver screen-recorded evidence covering the baseline or reproduction, changed behavior, and acceptance results. Use when making UI/UX, frontend, visual, responsive, accessibility, interaction, or animation changes or fixing bugs in user-facing surfaces."
 ---
 
 # Change Evidence

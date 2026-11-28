@@ -1,6 +1,6 @@
 ---
 name: loop-nightly-review
-description: "The retrospective loop: review the commits merged since the last review for what had to be fixed again, what should not have merged and what was verified too thinly, record one-sentence lessons with their evidence in LESSONS.md, promote a lesson seen on three or more distinct days into the project rules, and draft one cleanup PR only where behaviour stays identical. Manual invocation only: use when the user says /loop-nightly-review."
+description: "Retrospective maintenance loop: review commits merged since the last review, record evidence-backed lessons in LESSONS.md, promote lessons seen on three or more distinct days into project rules, and draft one behavior-preserving cleanup PR."
 disable-model-invocation: true
 ---
 
@@ -21,7 +21,7 @@ Nothing here is specific to one repository: no fixed owner, branch, path, interv
 Stop before doing anything else when one of these does not hold, and say which one:
 
 1. `.loop/config.json` exists and parses. Missing means loop-kit was never initialised: tell the user to run `loop-kit` and stop.
-2. `gh` is on `PATH` and `gh auth status` reports the account the loop runs as. That login is `OWNER` for the whole tick, compared by login from the API, never by a name in text.
+2. `gh` is on `PATH` and authenticated: `OWNER=$(gh api user --jq .login)`. Compare logins from the API, never by a name in text.
 3. `lessonsPath` and `rulesPath` exist and are read before anything is decided: they change while the loop runs. `loopkit.py init` writes both; a missing one is a `loopkit.py doctor` failure to report, not a file to invent.
 4. The tick lock is held: `python3 <kit-dir>/scripts/loopkit.py --repo-root <project> lock acquire --name nightly-review`. Exit 3 means another tick is live: stop.
 5. The review is due. The first line of `lessonsPath` is `<!-- reviewed-through: <sha> (<date>) -->`. If that commit's date is younger than about 80% of the configured `loops.nightly-review.interval` (about 20 hours at the default `24h`), stop: nothing to do this tick. This is what makes an extra scheduler fire cheap.
@@ -42,13 +42,13 @@ The canonical wording of the human gate, send-first, claim, stale, cursor and ev
 
 Start the tick by sending this loop's approved cards, then do new work.
 
-1. `python3 <kit-dir>/scripts/desk.py --state <stateDir>/desk list --status approved,sending`. A card still in `sending` means an earlier tick died mid-send: report it and never resend it.
+1. `python3 <kit-dir>/scripts/desk.py --state <stateDir>/desk list --status approved,sending --json`. A card still in `sending` means an earlier tick died mid-send: report it and never resend it.
 2. Take only this loop's cards: `kind: "pr"`, `sendWith: "fix-pr"`, an id of this loop's shape (`lessons-…`, `cleanup-…`), and a `fix.branch` that exists in the repository. Social cards, thread-numbered cards and cards whose branch is missing belong to another loop: leave them.
-3. Re-read before sending. Fetch the default branch and re-check the card: the lessons commit still applies to the current `lessonsPath` and `rulesPath`, and the cleanup branch still merges cleanly. If the file or the branch moved, `desk.py stale <id> --reason "<what moved>"`, rewrite the draft for the new state, and send nothing for that card this tick.
-4. `desk.py claim <id>` must succeed before anything is pushed. Exit 3 means another loop has it: skip it.
-5. Push the branch and open the PR with the body exactly `edited ?? draft`, from a file: `gh pr create --repo <repo> --base <defaultBranch> --head <branch> --title <title> --body-file <file>`. Then `desk.py sent <id> --url <prUrl>`; that URL is how the next tick finds the PR, since a sent card is never rewritten.
+3. Re-read before sending. Fetch the default branch and re-check the card: the lessons commit still applies to the current `lessonsPath` and `rulesPath`, and the cleanup branch still merges cleanly. If the file or the branch moved, `python3 <kit-dir>/scripts/desk.py --state <stateDir>/desk stale <id> --reason "<what moved>"`, rewrite the draft for the new state, and send nothing for that card this tick.
+4. `python3 <kit-dir>/scripts/desk.py --state <stateDir>/desk claim <id>` must succeed before anything is pushed. Exit 3 means another loop has it: skip it.
+5. Push the branch and open the PR with the body exactly `edited ?? draft`, from a file: `gh pr create --repo <repo> --base <defaultBranch> --head <branch> --title <title> --body-file <file>`. Then `python3 <kit-dir>/scripts/desk.py --state <stateDir>/desk sent <id> --url <prUrl>`; that URL is how the next tick finds the PR, since a sent card is never rewritten.
 6. Append `{"repo": "<repo>", "number": <N>}` to `<stateDir>/watch.json` so the triage loop follows the PR through CI and review, and keep it there until the PR merges or closes. That file is the triage loop's: read it, append, write it back whole. The PR merges only through an approved merge card that loop drafts; this loop never merges.
-7. A push or PR that fails: `desk.py stale <id> --reason "<what failed>"`, so the card goes back to the maintainer instead of being retried unattended.
+7. A push or PR that fails: `python3 <kit-dir>/scripts/desk.py --state <stateDir>/desk stale <id> --reason "<what failed>"`, so the card goes back to the maintainer instead of being retried unattended.
 
 ## 1. State
 
@@ -103,8 +103,8 @@ All writing happens on a branch in a worktree, never on the default branch:
 
 Every PR this tick wants is a card first, and nothing is opened until a human approves it.
 
-- One card per PR: `id` = `lessons-<date>` for the lessons commit, `cleanup-<slug>-<date>` for a cleanup; both stay stable, so a later tick for the same work drafts `<id>-2` rather than overwriting a decided card. `kind: "pr"`, `repo` from the config, `number: 0` and `url: null` (there is no thread yet), `title`, `author: $OWNER`, `verdict: "reply"` — the schema's verdicts name a thread action, and the only text this card ships is the PR description — `verdictLabel: "Lessons"` or `"Cleanup"`, `summary` in one line, `decision` = what the maintainer must decide or `null`, `fix` = `{branch, commit, run[], notRun[]}`, `sendWith: "fix-pr"`, `then: null`, `headSha: null`, `newTitle: null`, `draft` = the exact PR description, `edited: null`, `note: ""`, `status: "pending"`, `order`, and `createdAt` from `date -u`. The desk adds and bumps `version`.
-- Write all of a tick's cards in one `desk.py put --file <file>` call, then `desk.py render` so the maintainer can review them.
+- One card per PR: `id` = `lessons-<date>` for the lessons commit, `cleanup-<slug>-<date>` for a cleanup; both stay stable, so a later tick for the same work drafts `<id>-2` rather than overwriting a decided card. `kind: "pr"`, `repo` from the config, `number: 0` and `url: null` (there is no thread yet), `title`, `author: $OWNER`, `verdict: "reply"` — the schema's verdicts name a thread action, and the only text this card ships is the PR description — `verdictLabel: "Lessons"` or `"Cleanup"`, `summary` in one line, `decision` = what the maintainer must decide or `null`, `fix` = `{branch, commit, run[], notRun[]}`, `sendWith: "fix-pr"`, `then: null`, `headSha: null`, `newTitle: null`, `draft` = the exact PR description, `edited: null`, `note: ""`, `status: "pending"`, `order`, and `createdAt` as UTC ISO 8601 (omit to let `desk.py put` stamp it). The desk adds and bumps `version`.
+- Write all of a tick's cards in one `python3 <kit-dir>/scripts/desk.py --state <stateDir>/desk put --file <file>` call, then `python3 <kit-dir>/scripts/desk.py --state <stateDir>/desk render` so the maintainer can review them.
 - Write the PR description for GitHub, not copied from the commit body: first line `Part of the nightly review of <range>.`, or `Closes #<N>.` when it closes an issue; then `## Problem`, `## Change` and `## Verification` (what was run and what it printed, then `Not run:` items); one paragraph or bullet per line, never hard-wrapped; code, paths and identifiers in backticks.
 - A card that would ship a behaviour change, a product decision or an author block is not drafted: put it in the report as a decision for the maintainer instead.
 

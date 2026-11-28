@@ -38,35 +38,22 @@ the resolved file.
 
 | Key | Read by | Meaning |
 | --- | --- | --- |
+| `project` | every loop | Project slug used for state directory, worktree prefix, and lock defaults. |
 | `repo` | every loop | `owner/name`, the scope of every outbound action. |
 | `defaultBranch` | every loop | Branch a tick branches from and merges into. |
 | `stateDir` | every loop | State, cards and locks. `~` is expanded; never in the repo. |
-| `lessonsPath`, `rulesPath`, `agentsPath` | nightly review | The lessons file, the promoted rules and the marked agents block. |
-| `verifyDoc`, `worktreeCmd`, `checks` | triage, social | How to verify, where to work, and what must pass before a PR is drafted. `checks` empty means ask the project, never "no checks needed". |
-| `trustedLogins` | triage, social | Bot logins that may be treated as trusted reviewers. |
-| `windowDays` | triage, nightly review | The shared lookback knob, in days. See below. |
+| `lessonsPath`, `rulesPath`, `agentsPath` | every loop | `lessonsPath` and `rulesPath` are read by every tick and updated by nightly review; `agentsPath` carries the marked loop-kit block. |
+| `verifyDoc`, `worktreeCmd`, `checks` | every loop | How to verify, where to work, and what must pass before a PR is drafted. `checks` empty means ask the project, never "no checks needed". |
+| `trustedLogins` | triage, watcher | Logins (review bots or maintainers) treated as trusted reviewers on the owner's PRs. |
+| `windowDays` | every loop | Shared lookback knob in days (triage recent-issue window, social first-tick fallback, nightly-review seed & backfill cap). |
 | `desk` | every loop | `{"kind": "files"}` for this desk. |
-| `loops` | the scheduler | Per-loop `interval` and `enabled`, plus loop-specific keys. |
-
-`windowDays` is deliberately one number with one meaning read in two places:
-
-- **`loop-triage-github` — the recent-issue window.** Only threads created within
-  the last `windowDays` days are the loop's to triage; older ones are the
-  maintainer's backlog, and a new comment does not move them into the window.
-- **`loop-nightly-review` — the seed range and backfill cap.** When `LESSONS.md`
-  is still fresh (`<!-- reviewed-through: 0000000 (never reviewed) -->`), the
-  review seeds lessons from the last `windowDays` days of merged commits, and
-  that same number caps how far back a later backfill may reach.
-
-Both are the same intent — how far back this project treats a thread or a commit
-as current — so the two skills cannot drift apart. A tick with no cursor yet
-falls back to `windowDays` rather than to "everything".
+| `loops` | every loop / scheduler | Per-loop `interval`, `enabled`, and loop-specific keys (e.g. `watch-social.sources`). |
 
 ## Card schema (v1)
 
 ```json
 {
-  "id": "pr-123",
+  "id": "123",
   "kind": "issue",
   "repo": "owner/myapp",
   "number": 123,
@@ -99,7 +86,7 @@ falls back to `windowDays` rather than to "everything".
 
 | Field | Values and meaning |
 | --- | --- |
-| `id` | Stable per thread: `123`, `pr-123`, `social-<id>`; `<id>-2` for a follow-up after a sent card. |
+| `id` | Stable per thread/item: `123`, `pr-123` (GitHub); `x-<id>`, `discord-<channel>-<id>`, `reddit-<id>`, `issue-<number>` (social); `lessons-<date>`, `cleanup-<slug>-<date>` (nightly review); `<id>-2` for a follow-up after a sent card. |
 | `kind` | `issue`, `pr`, `social`. |
 | `where` | For social cards: `x`, `discord`, `reddit`, `github-issue`; `null` for GitHub threads. |
 | `verdict` | `reply`, `close`, `merge`, `request-changes`, `retitle`. |
@@ -132,7 +119,7 @@ python3 <kit-dir>/scripts/desk.py --state DIR <command> ...
   approve ID [--edited-file FILE] [--note TEXT]
   drop ID [--reason TEXT]
   note ID TEXT
-  claim ID [--stale-seconds N]           # approved|stale -> sending, atomic; exit 3 if not claimable
+  claim ID [--stale-seconds N]           # approved -> sending, atomic; exit 3 if not approved
   sent ID --url URL
   stale ID --reason TEXT
   render                                 # writes <desk>/index.html

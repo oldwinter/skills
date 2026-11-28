@@ -7,7 +7,7 @@ description: Claude architects and commands, pi workers implement in parallel, c
 
 Role-specialized Orca orchestration. Claude is the architect and commander; pi workers implement in parallel; codex reviews independently; Claude synthesizes and reports.
 
-Read `references/paradigms.md` when choosing a different shape. Read `references/task-specs.md` before writing a spec.
+Read [references/paradigms.md](references/paradigms.md) when choosing a different shape. Read [references/task-specs.md](references/task-specs.md) before writing a spec.
 
 ## Preconditions
 
@@ -59,7 +59,7 @@ Completion: every unit has a verified report or a recorded failure.
 
 ## 5. Codex review gate
 
-Start one codex reviewer with a spec that names the actual diff and the acceptance criteria. The reviewer must see the changes: review in the coordinator's worktree when units used `current`; collect child-worktree changes into a review worktree when units used `new-child` (see `references/task-specs.md`).
+Start one codex reviewer with a spec that names the actual diff and the acceptance criteria. The reviewer must see the changes: review in the coordinator's worktree when units used `current`; collect child-worktree changes into a review worktree when units used `new-child` (see [references/task-specs.md](references/task-specs.md)).
 
 The review returns findings ranked by severity, each with `file:line` and a concrete failure scenario, plus a verdict: `approve` or `request changes`.
 
@@ -81,7 +81,4 @@ Completion: the user has the final report with evidence and blockers.
 
 - One self-contained spec per worker: target, change, constraints, evidence of done.
 - pi implements, codex reviews, Claude decides. The owning pi worker makes every edit the review requests.
-- `current` for disjoint files, `new-child` for overlap. A child worktree costs setup and a merge.
-- End your turn after dispatching; Orca wakes you on `worker_done`.
-- A failed outcome stays failed: retry the same task or report the blocker.
-- Cap the review loop at two rounds; at the cap, give the user the open findings.
+- Prefer `current` when files are disjoint; a child worktree costs setup and a merge.

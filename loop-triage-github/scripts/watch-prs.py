@@ -28,13 +28,13 @@ is reported as ``SKIPPED_NOT_OWNER`` and nothing else about it is requested: no
 diff, files, commits, check runs, reviews or comments. A commit by anyone else
 on a followed PR is reported as ``FOREIGN_COMMIT``, which stops the loop's work
 on that PR. Each review and comment is tagged ``trusted`` when its author is in
-the trusted-login set (default ``coderabbitai[bot]``; override with
-``--trusted-login`` or ``WATCH_TRUSTED_LOGINS``) and ``untrusted`` otherwise;
-the owner's own reviews and comments are not reported at all. The original
-script hardcoded the review bot's login *and* its account type; here the set is
-configuration, so a project may also trust a human maintainer's login. The text
-of a review or comment is never printed, only its author, kind and location:
-the watcher reads GitHub, it does not interpret it.
+the trusted-login set (CLI ``--trusted-login``, else ``WATCH_TRUSTED_LOGINS``,
+else ``.loop/config.json`` ``trustedLogins``, else ``coderabbitai[bot]``) and
+``untrusted`` otherwise; the owner's own reviews and comments are not reported
+at all. The original script hardcoded the review bot's login *and* its account
+type; here the set is configuration, so a project may also trust a human
+maintainer's login. The text of a review or comment is never printed, only its
+author, kind and location: the watcher reads GitHub, it does not interpret it.
 
 Owner login
 -----------
@@ -68,6 +68,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -97,7 +98,17 @@ class StateError(RuntimeError):
 
 def default_runner(argv: list[str]) -> Any:
     """Run ``gh <argv>`` and return a CompletedProcess-like object."""
-    return subprocess.run(["gh", *argv], capture_output=True, text=True, timeout=60)
+    try:
+        return subprocess.run(
+            ["gh", *argv],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise GhError(f"gh {' '.join(argv)}: {exc}") from exc
 
 
 #: The one injectable seam: tests replace this with a fake.
@@ -110,20 +121,13 @@ def first_line(text: str | None) -> str:
 
 
 def gh_json(path: str, jq: str | None = None) -> Any:
-    """One ``gh api`` call, parsed as JSON.
-
-    One page (``per_page=100``) covers a PR's runs, reviews and comments; older
-    ``gh`` releases have no ``--slurp`` to merge pages. With ``jq``, a scalar
-    result (``gh api user --jq .login``) is returned as the raw string.
-    """
+    """One ``gh api`` call, parsed as JSON."""
     argv = ["api", path] + (["--jq", jq] if jq else [])
     out = RUNNER(argv)
     if out.returncode != 0:
         raise GhError(f"gh api {path}: {first_line(out.stderr)}")
     text = (out.stdout or "").strip()
     if jq:
-        # jq output is not always JSON (a string field comes back bare), so a
-        # scalar result is returned as text rather than rejected.
         try:
             return json.loads(text)
         except json.JSONDecodeError:
@@ -140,13 +144,7 @@ def emit(line: str) -> None:
 
 
 def load_json(path: Path, default: Any) -> Any:
-    """Read a state file. Missing means ``default``; unreadable means an error.
-
-    A file that exists but cannot be parsed must never fall back to the default:
-    an empty watch list and a corrupt one would both look like "quiet". The
-    encoding is ``utf-8-sig`` because a state file hand-edited on Windows often
-    carries a UTF-8 BOM, which plain ``utf-8`` turns into a parse error.
-    """
+    """Read a state file. Missing means ``default``; unreadable means an error."""
     try:
         text = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
@@ -160,9 +158,44 @@ def load_json(path: Path, default: Any) -> Any:
 
 
 def save_json(path: Path, data: Any) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, path)
+    """Write JSON atomically via a unique sibling temp file + fsync + os.replace."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        "w",
+        encoding="utf-8",
+        dir=str(path.parent),
+        prefix=path.name + ".",
+        suffix=".tmp",
+        delete=False,
+    )
+    try:
+        with handle:
+            json.dump(data, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(handle.name, path)
+    except BaseException:
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+        raise
+
+
+def _find_nearest_config(cwd: Path) -> dict[str, Any] | None:
+    for base in (cwd, *cwd.parents):
+        config = base / ".loop" / "config.json"
+        if not config.is_file():
+            continue
+        try:
+            data = load_json(config, None)
+        except StateError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return None
 
 
 def check(
@@ -186,7 +219,6 @@ def check(
     pr = gh_json(f"repos/{repo}/pulls/{number}")
     author = (pr.get("user") or {}).get("login") or "?"
     if author != me:
-        # Trust boundary: stop here. Nothing else about this PR is requested.
         if "not-owner" not in done:
             done.add("not-owner")
             emit(f"SKIPPED_NOT_OWNER {key} by {author}")
@@ -212,28 +244,33 @@ def check(
         remember()
         return False
 
-    runs = (gh_json(f"repos/{repo}/commits/{head}/check-runs?per_page=100") or {}).get(
-        "check_runs"
-    ) or []
-    if runs and all(r.get("status") == "completed" for r in runs) and f"ci:{head}" not in done:
-        done.add(f"ci:{head}")
-        failing = sorted(r.get("name") or "?" for r in runs if r.get("conclusion") in RED)
-        skipped = sorted(r.get("name") or "?" for r in runs if r.get("conclusion") == "skipped")
-        result = "red " + ",".join(failing) if failing else "green"
-        extra = f" skipped={','.join(skipped)}" if skipped else ""
-        if not first:
-            emit(f"CI_DONE {key} head={head[:9]} {result}{extra}")
+    if head:
+        runs = (gh_json(f"repos/{repo}/commits/{head}/check-runs?per_page=100") or {}).get(
+            "check_runs"
+        ) or []
+        if runs and all(r.get("status") == "completed" for r in runs) and f"ci:{head}" not in done:
+            done.add(f"ci:{head}")
+            failing = sorted(r.get("name") or "?" for r in runs if r.get("conclusion") in RED)
+            skipped = sorted(r.get("name") or "?" for r in runs if r.get("conclusion") == "skipped")
+            result = "red " + ",".join(failing) if failing else "green"
+            extra = f" skipped={','.join(skipped)}" if skipped else ""
+            if not first:
+                emit(f"CI_DONE {key} head={head[:9]} {result}{extra}")
 
-    statuses = (gh_json(f"repos/{repo}/commits/{head}/status") or {}).get("statuses") or []
-    for status in statuses:
-        if status.get("context") not in contexts:
-            continue
-        if status.get("state") == "pending" or f"cr:{head}" in done:
-            continue
-        done.add(f"cr:{head}")
-        if not first:
-            description = (status.get("description") or "")[:80]
-            emit(f"CODERABBIT_DONE {key} head={head[:9]} {status.get('state')}: {description}")
+        statuses = (gh_json(f"repos/{repo}/commits/{head}/status") or {}).get("statuses") or []
+        for status in statuses:
+            ctx = status.get("context")
+            if ctx not in contexts:
+                continue
+            status_key = f"cr:{ctx}:{head}"
+            # Keep backward compatibility with legacy single-context key when only one context is active.
+            legacy_key = f"cr:{head}" if len(contexts) == 1 else None
+            if status.get("state") == "pending" or status_key in done or (legacy_key and legacy_key in done):
+                continue
+            done.add(status_key)
+            if not first:
+                description = (status.get("description") or "")[:80]
+                emit(f"CODERABBIT_DONE {key} head={head[:9]} {status.get('state')}: {description}")
 
     items = [
         ("REVIEW", r) for r in gh_json(f"repos/{repo}/pulls/{number}/reviews?per_page=100") or []
@@ -267,24 +304,32 @@ def check(
 
 
 def resolve_state(explicit: str | None, cwd: Path) -> Path | None:
-    """--state, then $LOOP_STATE, then the nearest .loop/config.json stateDir."""
+    """--state, then the nearest .loop/config.json stateDir, then $LOOP_STATE."""
     if explicit:
         return Path(explicit).expanduser()
+    data = _find_nearest_config(cwd)
+    state = data.get("stateDir") if isinstance(data, dict) else None
+    if state:
+        return Path(os.path.expanduser(str(state)))
     env = os.environ.get("LOOP_STATE")
     if env:
         return Path(env).expanduser()
-    for base in (cwd, *cwd.parents):
-        config = base / ".loop" / "config.json"
-        if not config.is_file():
-            continue
-        try:
-            data = load_json(config, None)
-        except StateError:
-            continue  # a config that cannot be parsed is reported as "no state dir"
-        state = data.get("stateDir") if isinstance(data, dict) else None
-        if state:
-            return Path(os.path.expanduser(str(state)))
     return None
+
+
+def resolve_trusted_logins(explicit: list[str] | None, cwd: Path) -> tuple[str, ...]:
+    """--trusted-login, then $WATCH_TRUSTED_LOGINS, then .loop/config.json trustedLogins, else default."""
+    if explicit:
+        return tuple(explicit)
+    env_raw = os.environ.get("WATCH_TRUSTED_LOGINS") or ""
+    env_list = tuple(login.strip() for login in env_raw.split(",") if login.strip())
+    if env_list:
+        return env_list
+    data = _find_nearest_config(cwd)
+    configured = data.get("trustedLogins") if isinstance(data, dict) else None
+    if isinstance(configured, list):
+        return tuple(str(item).strip() for item in configured if isinstance(item, str) and item.strip())
+    return DEFAULT_TRUSTED_LOGINS
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -292,7 +337,11 @@ def main(argv: list[str] | None = None) -> int:
         prog="watch-prs.py",
         description="Print one line per event on the followed pull requests.",
     )
-    parser.add_argument("--state", default=None, help="state directory (default: $LOOP_STATE)")
+    parser.add_argument(
+        "--state",
+        default=None,
+        help="state directory (default: .loop/config.json stateDir, else $LOOP_STATE)",
+    )
     parser.add_argument("--once", action="store_true", help="do one pass and exit")
     parser.add_argument(
         "--interval",
@@ -314,16 +363,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    state_dir = resolve_state(args.state, Path.cwd())
+    cwd = Path.cwd()
+    state_dir = resolve_state(args.state, cwd)
     if state_dir is None:
         emit(
             "WATCH_ERROR no state directory: pass --state, set LOOP_STATE, "
             "or run inside a repository with .loop/config.json"
         )
         return 2
-    trusted = tuple(args.trusted_login or ()) or tuple(
-        login for login in (os.environ.get("WATCH_TRUSTED_LOGINS") or "").split(",") if login
-    ) or DEFAULT_TRUSTED_LOGINS
+    trusted = resolve_trusted_logins(args.trusted_login, cwd)
     contexts = tuple(args.status_context or ()) or DEFAULT_STATUS_CONTEXTS
 
     try:
@@ -345,8 +393,6 @@ def main(argv: list[str] | None = None) -> int:
             seen = load_json(seen_path, {})
             watch_list = load_json(watch_path, [])
         except StateError as exc:
-            # A state file that exists but cannot be read is a failed read, not
-            # an empty watch list: say so and stop rather than run blind.
             emit(f"WATCH_ERROR {exc}")
             return 1
         if not isinstance(watch_list, list) or not isinstance(seen, dict):
@@ -355,9 +401,18 @@ def main(argv: list[str] | None = None) -> int:
                 '{"repo": "owner/name", "number": N} entries'
             )
             return 1
-        for entry in watch_list:
-            repo = entry.get("repo") if isinstance(entry, dict) else None
-            number = entry.get("number") if isinstance(entry, dict) else None
+        for index, entry in enumerate(watch_list):
+            if (
+                not isinstance(entry, dict)
+                or not isinstance(entry.get("repo"), str)
+                or not entry["repo"].strip()
+                or type(entry.get("number")) is not int
+                or entry["number"] <= 0
+            ):
+                emit(f"WATCH_ERROR {watch_path}[{index}] invalid entry (expected repo string and positive integer number)")
+                continue
+            repo = entry["repo"].strip()
+            number = entry["number"]
             key = f"{repo}#{number}"
             try:
                 check(repo, number, me, seen, trusted, contexts)

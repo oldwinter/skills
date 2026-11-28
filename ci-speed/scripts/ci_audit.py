@@ -23,8 +23,9 @@ import re
 import subprocess  # nosec B404 - fixed gh/glab argv
 import sys
 from collections import defaultdict
+from collections.abc import Callable
 from typing import Any, Final
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 DEFAULT_SETUP_PATTERN: Final = (
     r"^(set up job|set up |run actions/checkout|checkout|install|cache|"
@@ -35,30 +36,60 @@ GITLAB_CMD_SETUP_PATTERN: Final = (
     r"(?:apk|apt|apt-get|brew|pip|pip3|uv|npm|pnpm|yarn|bundle|cargo|go|choco|winget)\s+"
     r"(?:add|update|install|sync|ci|restore|fetch|mod download))"
 )
+GITLAB_CMD_SETUP_RE: Final = re.compile(GITLAB_CMD_SETUP_PATTERN, re.IGNORECASE)
 ANSI_RE: Final = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r")
 SECTION_MARKER_RE: Final = re.compile(r"section_(start|end):(\d+(?:\.\d+)?):([A-Za-z0-9_.:-]+)")
 LINE_TS_RE: Final = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)\s+\S+\s+(.*)$")
+SCRIPT_SECTIONS: Final = frozenset({"step_script", "build_script"})
+CLI_TIMEOUT_SECONDS: Final = 60
+MAX_JOB_PAGES: Final = 50
+
+
+def _run_cli(argv: list[str], *, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(  # nosec B603 - argv is built here, not by a shell
+            argv,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=CLI_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise SystemExit(f"{argv[0]} not found on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise SystemExit(f"{argv[0]} timed out after {CLI_TIMEOUT_SECONDS}s") from exc
 
 
 def run_gh(args: list[str]) -> Any:
-    result = subprocess.run(  # nosec B603 - argv is built here, not by a shell
-        ["gh", *args], capture_output=True, text=True, check=False
-    )
+    result = _run_cli(["gh", *args])
     if result.returncode != 0:
         raise SystemExit(f"gh {' '.join(args)} failed: {result.stderr.strip()}")
-    return json.loads(result.stdout) if result.stdout.strip() else None
+    text = result.stdout.strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"gh {' '.join(args)} returned invalid JSON: {exc}") from exc
 
 
 def run_glab_api(path: str, *, host: str | None = None, raw: bool = False) -> Any:
-    env = {**os.environ, "GITLAB_HOST": host} if host else os.environ
-    result = subprocess.run(  # nosec B603 - argv is built here, not by a shell
-        ["glab", "api", path], env=env, capture_output=True, text=True, check=False
-    )
+    env = {**os.environ, "GITLAB_HOST": host} if host else None
+    result = _run_cli(["glab", "api", path], env=env)
     if result.returncode != 0:
         raise SystemExit(f"glab api {path} failed: {result.stderr.strip()}")
     if raw:
         return result.stdout
-    return json.loads(result.stdout) if result.stdout.strip() else None
+    text = result.stdout.strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"glab api {path} returned invalid JSON: {exc}") from exc
 
 
 def parse_time(value: str | None) -> dt.datetime | None:
@@ -72,12 +103,10 @@ def seconds(start: dt.datetime | None, end: dt.datetime | None) -> float:
 
 
 def git_remote_url() -> str | None:
-    result = subprocess.run(  # nosec B603 - fixed git argv
-        ["git", "config", "--get", "remote.origin.url"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        result = _run_cli(["git", "config", "--get", "remote.origin.url"])
+    except SystemExit:
+        return None
     if result.returncode != 0:
         return None
     url = result.stdout.strip()
@@ -121,12 +150,7 @@ def _repo_path_from_remote(remote_url: str) -> str | None:
 def resolve_repo(explicit: str | None) -> str:
     if explicit:
         return explicit
-    result = subprocess.run(  # nosec B603 - fixed gh argv
-        ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    result = _run_cli(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"])
     if result.returncode != 0:
         raise SystemExit(f"gh repo view failed: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -145,31 +169,59 @@ def resolve_gitlab_project(explicit: str | None, remote_url: str | None) -> str:
     return quote(path, safe="")
 
 
-def completed_runs(repo: str, workflow: str | None, limit: int) -> list[dict[str, Any]]:
+def completed_runs(
+    repo: str,
+    workflow: str | None,
+    limit: int,
+    *,
+    gh: Callable[[list[str]], Any] | None = None,
+) -> list[dict[str, Any]]:
+    gh_fn = gh or run_gh
     args = [
         "run",
         "list",
         "--repo",
         repo,
+        "--status",
+        "completed",
         "--limit",
         str(limit),
         "--json",
-        "databaseId,conclusion,createdAt,updatedAt,workflowName,displayTitle,headBranch,event",
+        "databaseId,conclusion,createdAt",
     ]
     if workflow:
         args += ["--workflow", workflow]
-    runs = run_gh(args) or []
+    runs = gh_fn(args) or []
     return [run for run in runs if run.get("conclusion")]
 
 
+def _fetch_github_run_jobs(
+    repo: str,
+    run_id: Any,
+    gh: Callable[[list[str]], Any],
+) -> list[dict[str, Any]]:
+    all_jobs: list[dict[str, Any]] = []
+    for page in range(1, MAX_JOB_PAGES + 1):
+        payload = gh(["api", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100&page={page}"])
+        batch = (payload or {}).get("jobs", []) if isinstance(payload, dict) else []
+        all_jobs.extend(batch)
+        if len(batch) < 100:
+            break
+    return all_jobs
+
+
 def collate(
-    repo: str, runs: list[dict[str, Any]], setup_pattern: re.Pattern[str]
+    repo: str,
+    runs: list[dict[str, Any]],
+    setup_pattern: re.Pattern[str],
+    *,
+    gh: Callable[[list[str]], Any] | None = None,
 ) -> dict[str, Any]:
+    gh_fn = gh or run_gh
     jobs: dict[str, list[dict[str, Any]]] = defaultdict(list)
     steps: dict[str, list[float]] = defaultdict(list)
     for run in runs:
-        payload = run_gh(["api", f"repos/{repo}/actions/runs/{run['databaseId']}/jobs"])
-        for job in (payload or {}).get("jobs", []):
+        for job in _fetch_github_run_jobs(repo, run["databaseId"], gh_fn):
             started = parse_time(job.get("started_at"))
             completed = parse_time(job.get("completed_at"))
             created = parse_time(job.get("created_at")) or parse_time(run.get("createdAt"))
@@ -220,12 +272,10 @@ def split_gitlab_trace(
         total = max(0.0, float(duration_hint))
 
     clean = ANSI_RE.sub("", trace_text)
-    cmd_setup_re = re.compile(GITLAB_CMD_SETUP_PATTERN, re.IGNORECASE)
     section_starts: dict[str, float] = {}
     section_durations: list[tuple[str, float]] = []
     in_step_script = False
     work_start: dt.datetime | None = None
-    work_end: dt.datetime | None = None
     step_script_start_ts: dt.datetime | None = None
     step_script_end_ts: dt.datetime | None = None
 
@@ -238,7 +288,7 @@ def split_gitlab_trace(
             kind, epoch_s, name = sec.group(1), float(sec.group(2)), sec.group(3)
             if kind == "start":
                 section_starts[name] = epoch_s
-                if name == "step_script":
+                if name in SCRIPT_SECTIONS:
                     in_step_script = True
                     if line_ts is not None and step_script_start_ts is None:
                         step_script_start_ts = line_ts
@@ -246,28 +296,28 @@ def split_gitlab_trace(
                 started_epoch = section_starts.pop(name, None)
                 if started_epoch is not None and epoch_s >= started_epoch:
                     section_durations.append((name, round(epoch_s - started_epoch, 1)))
-                if name == "step_script":
+                if name in SCRIPT_SECTIONS:
                     in_step_script = False
                     if line_ts is not None and step_script_end_ts is None:
                         step_script_end_ts = line_ts
 
         if in_step_script and line_ts is not None and work_start is None and body.startswith("$ "):
             cmd = body[2:].strip()
-            if not (setup_pattern.search(cmd.lower()) or cmd_setup_re.search(cmd)):
+            if not (setup_pattern.search(cmd.lower()) or GITLAB_CMD_SETUP_RE.search(cmd)):
                 work_start = line_ts
 
     if work_start is not None and start_dt is not None:
-        end_dt = work_end or step_script_end_ts or finish_dt or work_start
+        end_dt = step_script_end_ts or finish_dt or work_start
         work_s = max(0.0, min(total, (end_dt - work_start).total_seconds())) if total > 0 else max(
             0.0, (end_dt - work_start).total_seconds()
         )
         setup_s = max(0.0, total - work_s) if total > 0 else seconds(step_script_start_ts or start_dt, work_start)
     else:
-        step_total = sum(dur for name, dur in section_durations if name in ("step_script", "build_script"))
+        step_total = sum(dur for name, dur in section_durations if name in SCRIPT_SECTIONS)
         if step_total > 0 or section_durations:
             work_s = min(total, step_total) if total > 0 else step_total
             setup_s = max(0.0, total - work_s) if total > 0 else sum(
-                dur for name, dur in section_durations if name not in ("step_script", "build_script")
+                dur for name, dur in section_durations if name not in SCRIPT_SECTIONS
             )
         else:
             work_s = total
@@ -277,11 +327,18 @@ def split_gitlab_trace(
     return round(setup_s, 1), round(work_s, 1), slow_steps
 
 
-def completed_gitlab_pipelines(project: str, host: str | None, limit: int) -> list[dict[str, Any]]:
+def completed_gitlab_pipelines(
+    project: str,
+    host: str | None,
+    limit: int,
+    *,
+    glab: Callable[..., Any] | None = None,
+) -> list[dict[str, Any]]:
+    glab_fn = glab or run_glab_api
     pipelines: list[dict[str, Any]] = []
     page = 1
     while len(pipelines) < limit:
-        batch = run_glab_api(f"projects/{project}/pipelines?per_page=100&page={page}", host=host) or []
+        batch = glab_fn(f"projects/{project}/pipelines?per_page=100&page={page}", host=host) or []
         if not batch:
             break
         for pipe in batch:
@@ -295,6 +352,21 @@ def completed_gitlab_pipelines(project: str, host: str | None, limit: int) -> li
     return pipelines
 
 
+def _fetch_gitlab_pipeline_jobs(
+    project: str,
+    pid: Any,
+    host: str | None,
+    glab: Callable[..., Any],
+) -> list[dict[str, Any]]:
+    all_jobs: list[dict[str, Any]] = []
+    for page in range(1, MAX_JOB_PAGES + 1):
+        batch = glab(f"projects/{project}/pipelines/{pid}/jobs?per_page=100&page={page}", host=host) or []
+        all_jobs.extend(batch)
+        if len(batch) < 100:
+            break
+    return all_jobs
+
+
 def collate_gitlab(
     project: str,
     pipelines: list[dict[str, Any]],
@@ -302,14 +374,15 @@ def collate_gitlab(
     *,
     host: str | None = None,
     trace_samples: int = 3,
+    glab: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
+    glab_fn = glab or run_glab_api
     jobs: dict[str, list[dict[str, Any]]] = defaultdict(list)
     steps: dict[str, list[float]] = defaultdict(list)
     sampled: dict[str, int] = defaultdict(int)
     for pipe in pipelines:
         pid = pipe["id"]
-        pipe_jobs = run_glab_api(f"projects/{project}/pipelines/{pid}/jobs?per_page=100", host=host) or []
-        for job in pipe_jobs:
+        for job in _fetch_gitlab_pipeline_jobs(project, pid, host, glab_fn):
             status = job.get("status")
             duration = job.get("duration")
             if status not in ("success", "failed") or duration is None:
@@ -322,7 +395,7 @@ def collate_gitlab(
             slow_steps: list[tuple[str, float]] = []
             if sampled[name] < trace_samples:
                 sampled[name] += 1
-                trace = run_glab_api(
+                trace = glab_fn(
                     f"projects/{project}/jobs/{job['id']}/trace", host=host, raw=True
                 )
                 setup_s, work_s, slow_steps = split_gitlab_trace(
@@ -352,6 +425,10 @@ def average(values: list[float]) -> float:
     return round(sum(values) / len(values), 1) if values else 0.0
 
 
+def average_optional(values: list[float]) -> float | None:
+    return round(sum(values) / len(values), 1) if values else None
+
+
 def summarize(collated: dict[str, Any]) -> dict[str, Any]:
     rows = []
     for name, samples in collated["jobs"].items():
@@ -363,8 +440,8 @@ def summarize(collated: dict[str, Any]) -> dict[str, Any]:
                 "runs": len(samples),
                 "queue_avg": average([sample["queue"] for sample in samples]),
                 "total_avg": average([sample["total"] for sample in samples]),
-                "setup_avg": average(setups),
-                "work_avg": average(works),
+                "setup_avg": average_optional(setups),
+                "work_avg": average_optional(works),
                 "total_max": max(sample["total"] for sample in samples),
                 "queue_max": max(sample["queue"] for sample in samples),
                 "slowest_sample": max(samples, key=lambda sample: sample["total"]),
@@ -379,13 +456,17 @@ def summarize(collated: dict[str, Any]) -> dict[str, Any]:
     return {"jobs": rows, "slowest_steps": slow_steps[:15]}
 
 
+def _fmt_opt(value: float | None) -> str:
+    return f"{value:7.1f}" if value is not None else f"{'-':>7}"
+
+
 def print_report(summary: dict[str, Any], repo: str, scope: str | None) -> None:
-    print(f"repo {repo} · workflow {scope or 'all'} · {len(summary['jobs'])} jobs ranked by queue + run\n")
+    print(f"repo {repo} | workflow {scope or 'all'} | {len(summary['jobs'])} jobs ranked by queue + run\n")
     print(f"{'job':30} {'n':>3} {'queue':>7} {'setup':>7} {'run':>7} {'wall':>7} {'max':>7}")
     for row in summary["jobs"]:
         print(
             f"{row['job'][:30]:30} {row['runs']:3} {row['queue_avg']:7.1f} "
-            f"{row['setup_avg']:7.1f} {row['work_avg']:7.1f} {row['total_avg']:7.1f} "
+            f"{_fmt_opt(row['setup_avg'])} {_fmt_opt(row['work_avg'])} {row['total_avg']:7.1f} "
             f"{row['total_max']:7.1f}"
         )
     if summary["slowest_steps"]:
@@ -400,6 +481,12 @@ def print_report(summary: dict[str, Any], repo: str, scope: str | None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
     parser = argparse.ArgumentParser(
         description="Split GitHub Actions or GitLab CI job time into queue, setup, and run"
     )
@@ -431,41 +518,45 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--limit must be positive")
     if args.trace_samples < 0:
         parser.error("--trace-samples must be non-negative")
+    try:
+        setup_pattern = re.compile(args.setup_regex, re.IGNORECASE)
+    except re.error as exc:
+        parser.error(f"invalid --setup-regex: {exc}")
 
     remote_url = git_remote_url() if not args.repo or args.forge == "auto" else None
     forge = detect_forge(args.forge, remote_url, args.host, args.workflow)
-    setup_pattern = re.compile(args.setup_regex, re.IGNORECASE)
 
     if forge == "gitlab":
-        repo = resolve_gitlab_project(args.repo, remote_url)
-        runs = completed_gitlab_pipelines(repo, args.host, args.limit)
+        repo_encoded = resolve_gitlab_project(args.repo, remote_url)
+        display_repo = unquote(repo_encoded)
+        runs = completed_gitlab_pipelines(repo_encoded, args.host, args.limit)
         if not runs:
             print("no completed pipelines found", file=sys.stderr)
             return 1
         summary = summarize(
             collate_gitlab(
-                repo, runs, setup_pattern, host=args.host, trace_samples=args.trace_samples
+                repo_encoded, runs, setup_pattern, host=args.host, trace_samples=args.trace_samples
             )
         )
         scope: str | None = "gitlab"
     else:
-        repo = resolve_repo(args.repo)
-        runs = completed_runs(repo, args.workflow, args.limit)
+        display_repo = resolve_repo(args.repo)
+        runs = completed_runs(display_repo, args.workflow, args.limit)
         if not runs:
             print("no completed runs found", file=sys.stderr)
             return 1
-        summary = summarize(collate(repo, runs, setup_pattern))
+        summary = summarize(collate(display_repo, runs, setup_pattern))
         scope = args.workflow
 
     if args.json:
         print(
             json.dumps(
-                {"forge": forge, "repo": repo, "workflow": scope, "runs": len(runs), **summary},
+                {"forge": forge, "repo": display_repo, "workflow": scope, "runs": len(runs), **summary},
                 indent=2,
             )
         )
     else:
-        print_report(summary, repo, scope)
+        print_report(summary, display_repo, scope)
         print(f"\nfrom {len(runs)} completed runs ({forge})")
     return 0
 

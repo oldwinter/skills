@@ -35,7 +35,10 @@ Supported probes:
 - `gitlab-read`, `gitlab-admin`, `github-org`.
 - `aws-identity`, `kube-read`, `kube-write`.
 
-Each skill has exactly `sources` and `profiles`. Sources must be Markdown
+Each skill requires `sources` and `profiles`, and accepts an optional
+`ignored_tool_hints` list of tool names reviewed and dismissed as prose/example
+false positives so they do not downgrade a curated profile from `verified` to
+`unverified`. Sources must be Markdown
 documentation inside the target checkout and include the discovered `SKILL.md`;
 environment/configuration files are not accepted as evidence. A profile is an AND list
 of required capability IDs; a nested list represents OR alternatives:
