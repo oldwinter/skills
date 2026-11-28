@@ -29,7 +29,7 @@ Done when all of these hold:
 
 ## Steps
 
-1. **Find the vault.** A path the user names wins. Otherwise use `OBSIDIAN_VAULT_ROOT` when it contains a `.obsidian/` folder. Otherwise read Obsidian's own vault registry (`obsidian.json` in the platform app-data folder) and prefer the vault currently open, then the most recently opened. Otherwise do one shallow search of the home folder and take `.obsidian/` folders found near the current project. With several candidates left, ask once, listing their paths.
+1. **Find the vault.** A path the user names wins. Otherwise use `OBSIDIAN_VAULT_ROOT` when it contains a `.obsidian/` folder. Otherwise read Obsidian's own vault registry (`obsidian.json` in the platform app-data folder) and pick the single currently open vault if exactly one is open. Otherwise combine recent registry vaults and one shallow search of the home folder; if one candidate remains, use it, and if several candidates remain without a single open winner, ask once listing their paths.
 
    Done when: exactly one vault root, and it contains `.obsidian/`.
 
@@ -41,9 +41,9 @@ Done when all of these hold:
 
    Done when: a candidate table exists where every row has a path and at least one piece of link or tag evidence.
 
-4. **Propose the MOC set and structure.** Default to one MOC. Write more than one only when the user asked for separate topics or the scope is genuinely split; cap the set at three and say why. Present: target paths, heading outline, which notes fall under which heading, and the gaps.
+4. **Propose the MOC set and structure.** Default to one MOC. Split into 2–3 MOCs only when the user asked for separate topics or the scope is genuinely split; keep sets at most three by default (going above three requires explicit checkpoint approval with a reason for each extra note). Present: target paths, heading outline, which notes fall under which heading, and the gaps.
 
-   **CHECKPOINT** before writing more than one MOC, before overwriting an existing note, and whenever the target path is ambiguous. Continue only after the user confirms or the request already named the targets.
+   🔴 CHECKPOINT before writing more than one MOC, before overwriting an existing note, and whenever the target path is ambiguous. Continue only after the user confirms or the request already named the targets.
 
    Done when: target paths and outline are recorded, and the checkpoint outcome is explicit.
 
@@ -64,7 +64,7 @@ Done when all of these hold:
 | Trigger | First-line fix | Fallback |
 |---|---|---|
 | No vault found | Ask for the vault path; check `OBSIDIAN_VAULT_ROOT` again | Draft the MOC in a scratch file and stop before writing into any vault |
-| Several candidate vaults | Prefer a named path, then the open vault, then the newest | Ask once and list the candidates; do not pick silently |
+| Several candidate vaults | Prefer a named path, `OBSIDIAN_VAULT_ROOT`, or the single currently open vault | Ask once listing the candidate paths; do not pick silently among multiple recent vaults |
 | Vault too large to inventory fully | Narrow by search terms, tags, and folder; record the query used | State the sampling limit and the unsearched folders in the report |
 | Target MOC already exists | Refresh with the smallest edit and keep manual content | Ask when the existing note's purpose looks different |
 | Broken or ambiguous link | Leave the note out of the MOC and record it as unresolved with the reason | Ask which title the user means; never invent a target |
@@ -73,9 +73,9 @@ Done when all of these hold:
 
 ## Checkpoints
 
-- **CHECKPOINT** before overwriting an existing note, when the target path is ambiguous, or before creating more than one MOC.
-- **CHECKPOINT** before deleting, moving, or renaming anything. Default is to leave the existing note structure untouched; a confirmed delete or move needs a recorded rollback path.
-- **CHECKPOINT** before a MOC set larger than three, with the reason for each extra note.
+- 🔴 CHECKPOINT before overwriting an existing note, when the target path is ambiguous, or before creating more than one MOC.
+- 🔴 CHECKPOINT before deleting, moving, or renaming anything. Default is to leave the existing note structure untouched; a confirmed delete or move needs a recorded rollback path.
+- 🔴 CHECKPOINT before exceeding the default three-MOC cap, with the reason for each extra note.
 
 ## Counter-examples and blacklist
 

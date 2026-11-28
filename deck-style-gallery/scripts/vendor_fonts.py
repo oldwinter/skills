@@ -117,11 +117,13 @@ def vendor_html_file(html_path: Path) -> bool:
         query = urllib.parse.urlsplit(match.group(2).replace("&amp;", "&")).query
         fams = [v for k, v in urllib.parse.parse_qsl(query) if k == "family"]
         latin = [f for f in fams if not is_cjk_family(f)]
+        if not latin:
+            return match.group(0)
         cjk = [f for f in fams if is_cjk_family(f)]
-        tags = [f'<link rel="stylesheet" href="{vendor(latin, fonts_dir)}">'] if latin else []
+        tags = [f'<link rel="stylesheet" href="{vendor(latin, fonts_dir)}">']
         if cjk:
             tags.append(f'<link rel="stylesheet" href="{css_url(cjk).replace("&", "&amp;")}">')
-        return "".join(tags) if tags else match.group(0)
+        return "".join(tags)
 
     updated = TAG.sub(swap, text)
     if updated != text:

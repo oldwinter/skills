@@ -129,10 +129,23 @@ class FindVaultsTests(unittest.TestCase):
         self.assertEqual(ok.returncode, 0, ok.stderr)
         self.assertEqual(ok.stdout.strip(), f"env\t{vault}")
 
-        # No vault found -> exit 1
+        # No vault found -> exit 1 (capture stderr so test output stays clean)
+        import contextlib
+        import io
+
         empty_home = self.home / "empty-home"
         empty_home.mkdir()
-        self.assertEqual(find_vaults.main(home=empty_home, env={}), 1)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(find_vaults.main([], home=empty_home, env={}), 1)
+        self.assertIn("no folder with a .obsidian directory", err.getvalue())
+
+        # --help exits 0 without scanning home
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as exc:
+            find_vaults.main(["--help"], home=empty_home, env={})
+        self.assertEqual(exc.exception.code, 0)
+        self.assertIn("Obsidian vaults", out.getvalue())
 
 
 if __name__ == "__main__":

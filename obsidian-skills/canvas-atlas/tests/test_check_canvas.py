@@ -57,6 +57,8 @@ class CanvasCheckTests(unittest.TestCase):
             ("navigation-cycle", {"text": "[[check.canvas|Return]]"}, True),
             ("code-span-wikilink-ignored", {"text": "Use `[[not-a-file]]` in prose"}, True),
             ("fenced-wikilink-ignored", {"text": "```cpp\n[[nodiscard]] int f();\n```"}, True),
+            ("inline-triple-backtick-does-not-hide-broken-link", {"text": "```code``` inline\n[[missing.canvas]]"}, False),
+            ("bracket-in-wikilink-alias-caught", {"text": "[[missing.canvas|See [1] more]]"}, False),
             ("invalid-subpath", {"type": "file", "file": "check.canvas", "subpath": "no-hash"}, False),
             ("group-node", {"type": "group", "color": "#2f6b55"}, True),
             ("link-node", {"type": "link", "url": "https://example.com"}, True),

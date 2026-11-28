@@ -89,9 +89,7 @@ If approval is unavailable, stop at a dry-run report and mark the repair blocked
 ## 6. Safety Rules
 
 - Print secret names and presence only. Never echo tokens, cookies, API keys, session files, or the full contents of an auth or credential file.
-- Read-only evidence first; one layer per round; preserve plugins, chat history, session state, and user config unless the request explicitly includes their removal.
-- No sudo or admin escalation by default: request it only when evidence proves a permission problem a user-level install cannot fix.
-- No blind global uninstall or force-reinstall; repair in place, or reinstall the same version over the existing install.
+- Keep repairs read-only first, one layer per round, and in place rather than blind uninstalls (see section 5 for approval-gated actions and mandatory backups).
 - Use placeholders in every published command: `<harness>`, `<harness-home>`, `<install-prefix>`, `<config-file>`, `<log-path>`. Never hardcode a device path, username, or hostname.
 - Evidence over claims: a repair is unproven until the real failing command is rerun.
 

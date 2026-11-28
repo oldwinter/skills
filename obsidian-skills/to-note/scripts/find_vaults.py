@@ -8,6 +8,7 @@ home folder, run only when Obsidian lists no vault). Standard library only.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
@@ -91,6 +92,15 @@ def searched(home: Path | None = None) -> Iterator[tuple[str, Path]]:
                 yield "found", child
     except OSError:
         pass
+    # Check top-level symlinks directly under home (without recursing to avoid symlink cycles).
+    try:
+        for child in sorted(base_home.iterdir()):
+            if child.name.startswith(".") or child.name in SKIP:
+                continue
+            if child.is_symlink() and _safe_is_vault(child):
+                yield "found", child
+    except OSError:
+        pass
     for root, dirs, _ in os.walk(base_home):
         here = Path(root)
         if _safe_is_vault(here):
@@ -119,7 +129,7 @@ def discover_vaults(
 
     candidates = registered(home=home, env=environ)
     if not any(_safe_is_vault(path) for _, path in candidates):
-        candidates = list(candidates) + list(searched(home=home))
+        candidates = list(searched(home=home))
 
     found: list[tuple[str, Path]] = []
     seen: set[Path] = set()
@@ -138,7 +148,8 @@ def main(
     home: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> int:
-    _ = argv
+    parser = argparse.ArgumentParser(description="Find Obsidian vaults containing a .obsidian directory.")
+    parser.parse_args([] if argv is None else argv)
     if hasattr(sys.stdout, "reconfigure"):
         try:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -157,4 +168,4 @@ def main(
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

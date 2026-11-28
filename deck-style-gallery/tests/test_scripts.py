@@ -111,10 +111,22 @@ class VendorFontsTests(unittest.TestCase):
             self.assertIn("font-display: block", css_text)
             self.assertNotIn("cyr.woff2", css_text)
 
-    def test_empty_args_returns_usage_code_2(self) -> None:
+    def test_empty_args_returns_usage_code_2_and_cjk_only_is_not_rewritten(self) -> None:
         buf = io.StringIO()
         with contextlib.redirect_stderr(buf):
             self.assertEqual(vendor_fonts.main([]), 2)
+
+        # CJK-only link with single quotes should NOT be rewritten or reported as vendored
+        with tempfile.TemporaryDirectory() as tmpdir:
+            html = Path(tmpdir) / "cjk.html"
+            original = "<link rel='stylesheet' href='https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400&display=swap'>\n"
+            html.write_text(original, encoding="utf-8")
+            self.assertFalse(vendor_fonts.vendor_html_file(html))
+            self.assertEqual(html.read_text(encoding="utf-8"), original)
+
+    def test_cjk_regex_in_sync_between_vendor_fonts_and_render_cjs(self) -> None:
+        render_src = (SCRIPTS / "render.cjs").read_text(encoding="utf-8")
+        self.assertIn(f"const CJK_RE = /{vendor_fonts.CJK.pattern}/i;", render_src)
 
 
 class ContactSheetAndPptxTests(unittest.TestCase):
@@ -279,6 +291,28 @@ class RenderCjsTests(unittest.TestCase):
             self.assertIn("my%20slide%20%231.HTML", logged)
             self.assertIn("my slide #1.png", logged)
             self.assertIn("slide.txt.png", logged)
+
+            # Missing input fails fast without launching retries
+            missing = subprocess.run(
+                ["node", str(render), str(tmp / "does-not-exist.html")],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(missing.returncode, 1)
+            self.assertIn("file not found", missing.stderr)
+
+            # Float SLIDE_TRIES is rejected with exit 2
+            bad_tries = subprocess.run(
+                ["node", str(render), "--check"],
+                env=dict(env, SLIDE_TRIES="0.5"),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(bad_tries.returncode, 2)
+            self.assertIn("must be integer", bad_tries.stderr)
 
 
 if __name__ == "__main__":

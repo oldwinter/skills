@@ -17,7 +17,7 @@ Read [references/paradigms.md](references/paradigms.md) when choosing a differen
 
 ## 1. Architect
 
-Read the repo's `AGENTS.md` and every file the change touches. Write a brief to `.orca-orch/<run_id>/brief.md` with:
+Read the repo's `AGENTS.md` and every file the change touches. Design the execution plan before creating tasks:
 
 - Goal and acceptance criteria.
 - Work units: name, owned files, verification command, worktree choice.
@@ -27,17 +27,22 @@ Choose `current` when units own disjoint files. Choose `new-child` per unit when
 
 Completion: every unit has owned files and a verification command; no two units own the same file unless their worktrees are isolated.
 
-## 2. Create the Run and tasks
+## 2. Create the Run, brief, and tasks
 
 ```sh
 orca orchestration run-create --objective "<goal>" --json
+```
+
+Write the brief from Step 1 to `.orca-orch/<run_id>/brief.md` using the returned `<run_id>` (keep `.orca-orch/` untracked via `.git/info/exclude` or `.gitignore` so worker and review commits never stage it). Then create the tasks:
+
+```sh
 orca orchestration task-create --spec "<unit spec>" --task-title "<unit>" --json
 orca orchestration task-list --ready --brief
 ```
 
 Use `--deps '["<task_id>"]'` only for real ordering.
 
-Completion: every unit is a task; the first ready wave is listed.
+Completion: the brief is saved under `.orca-orch/<run_id>/brief.md`, every unit is a task, and the first ready wave is listed.
 
 ## 3. Dispatch pi workers
 

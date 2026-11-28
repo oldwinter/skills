@@ -9,6 +9,7 @@
 // Env: PLAYWRIGHT_CORE  module path or name (default "playwright-core")
 //      CHROMIUM_PATH    browser executable (default: Playwright's own)
 //      SLIDE_W, SLIDE_H CSS viewport (default 1920x1080); SLIDE_SCALE (default 2)
+const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
 
@@ -22,17 +23,27 @@ function positiveNum(raw, fallback, name) {
   return val;
 }
 
+function positiveInt(raw, fallback, name) {
+  const val = positiveNum(raw, fallback, name);
+  if (!Number.isInteger(val)) {
+    console.error(`render.cjs: invalid ${name} (must be integer): ${raw}`);
+    process.exit(2);
+  }
+  return val;
+}
+
 function outputPathFor(inp) {
   return /\.html?$/i.test(inp) ? inp.replace(/\.html?$/i, '.png') : `${inp}.png`;
 }
 
 // Match CJK font families without misclassifying Latin small-caps fonts (e.g. "Cormorant SC").
+// Kept in sync with vendor_fonts.py `CJK` (verified by test_scripts.py).
 const CJK_RE = /\b(CJK|JP|KR|HK)\b|\b(?:Sans|Serif|Mono|Hei|Song|Kai|FangSong|Ming)\s+(?:SC|TC)\b|(?:Source\s+Han|PingFang|Hiragino|Microsoft\s+YaHei|HarmonyOS\s+Sans|WenQuanYi|ZCOOL|LXGW|MiSans|Alibaba|Ma\s+Shan\s+Zheng|Long\s+Cang|Zhi\s+Mang\s+Xing|SimHei|SimSun)/i;
 
-const W = positiveNum(process.env.SLIDE_W, 1920, 'SLIDE_W');
-const H = positiveNum(process.env.SLIDE_H, 1080, 'SLIDE_H');
+const W = positiveInt(process.env.SLIDE_W, 1920, 'SLIDE_W');
+const H = positiveInt(process.env.SLIDE_H, 1080, 'SLIDE_H');
 const SCALE = positiveNum(process.env.SLIDE_SCALE, 2, 'SLIDE_SCALE');
-const TRIES = positiveNum(process.env.SLIDE_TRIES, 6, 'SLIDE_TRIES');
+const TRIES = positiveInt(process.env.SLIDE_TRIES, 6, 'SLIDE_TRIES');
 
 (async () => {
   const args = process.argv.slice(2);
@@ -61,6 +72,11 @@ const TRIES = positiveNum(process.env.SLIDE_TRIES, 6, 'SLIDE_TRIES');
     const cjkSource = CJK_RE.source;
     for (const f of args) {
       const inp = path.resolve(f);
+      if (!fs.existsSync(inp)) {
+        failed++;
+        console.error(`${f}: file not found`);
+        continue;
+      }
       const out = outputPathFor(inp);
       const fileUrl = pathToFileURL(inp).href;
       let done = false;
@@ -71,15 +87,29 @@ const TRIES = positiveNum(process.env.SLIDE_TRIES, 6, 'SLIDE_TRIES');
           const r = await page.evaluate(async (pattern) => {
             const cjkRe = new RegExp(pattern, 'i');
             await document.fonts.ready;
-            const fontSheet = !!document.querySelector(
-              'link[rel="stylesheet"][href*="fonts.googleapis"], link[rel="stylesheet"][href*="fonts/"]'
-            );
+            const links = [...document.querySelectorAll('link[rel="stylesheet"]')];
+            let needsLatinSheet = false;
+            for (const link of links) {
+              const href = link.getAttribute('href') || '';
+              if (href.includes('fonts/')) {
+                needsLatinSheet = true;
+              } else if (href.includes('fonts.googleapis')) {
+                try {
+                  const params = new URL(href, location.href).searchParams.getAll('family');
+                  if (!params.length || params.some(fam => !cjkRe.test(fam.split(':')[0].replace(/\+/g, ' ')))) {
+                    needsLatinSheet = true;
+                  }
+                } catch {
+                  needsLatinSheet = true;
+                }
+              }
+            }
             const faces = [...document.fonts];
             const latin = faces.filter(x => !cjkRe.test(x.family));
             await Promise.all(latin.map(x => x.load().catch(() => null)));
             await document.fonts.ready;
             const bad = latin.filter(x => x.status !== 'loaded').map(x => `${x.family} ${x.weight}`);
-            return { n: faces.length, fontSheet, bad: [...new Set(bad)] };
+            return { n: faces.length, fontSheet: needsLatinSheet, bad: [...new Set(bad)] };
           }, cjkSource);
           if ((r.fontSheet && r.n === 0) || r.bad.length) {
             console.log(`${f} try ${i}: fonts missing ${r.n === 0 ? '(stylesheet failed)' : r.bad.join(', ')}`);

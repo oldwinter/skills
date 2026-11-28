@@ -76,6 +76,17 @@ class CountWordsTests(unittest.TestCase):
             self.assertEqual(code_inc, 0)
             self.assertEqual(json.loads(buf_inc.getvalue())["total"]["files"], 4)
 
+            # --exclude supports relative POSIX paths and Windows backslashes
+            (root / "sub").mkdir()
+            (root / "sub" / "draft.md").write_text("草稿", encoding="utf-8")
+            buf_rel = io.StringIO()
+            with contextlib.redirect_stdout(buf_rel):
+                code_rel = count_words.main(
+                    ["--json", "--exclude", "notes.md", "--exclude", r"sub\draft.md", str(root)]
+                )
+            self.assertEqual(code_rel, 0)
+            self.assertEqual(json.loads(buf_rel.getvalue())["total"]["files"], 2)
+
             # Explicitly passing bible.md as a file argument still counts it
             buf_explicit = io.StringIO()
             with contextlib.redirect_stdout(buf_explicit):

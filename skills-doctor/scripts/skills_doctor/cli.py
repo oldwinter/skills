@@ -85,7 +85,7 @@ def diagnose(
         return cache[name]
 
     rows = []
-    selected = options.skill or sorted(catalog["skills"])
+    selected = list(dict.fromkeys(options.skill)) if options.skill else sorted(catalog["skills"])
     for name in selected:
         spec = catalog["skills"][name]
         profiles = [options.profile] if options.profile else list(spec["profiles"])
@@ -176,6 +176,11 @@ def markdown(report: dict) -> str:
 
 
 def main(argv=None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
     argparser = parser()
     options = argparser.parse_args(argv)
     if not 1 <= options.timeout <= 30:

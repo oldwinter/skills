@@ -14,8 +14,9 @@ REQUIRED_FIELDS = {"text": "text", "file": "file", "link": "url", "group": None}
 SIDES = frozenset({"top", "right", "bottom", "left"})
 ENDS = frozenset({"none", "arrow"})
 COLOR_RE = re.compile(r"[1-6]|#[0-9a-fA-F]{6}")
-WIKILINK_RE = re.compile(r"(!?)\[\[([^\]]+)\]\]")
-FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
+WIKILINK_RE = re.compile(r"(!?)\[\[((?:[^\]\n]|\](?!\]))+)\]\]")
+# CommonMark §4.5: backtick fence info strings cannot contain backticks.
+FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}(?=[^`]*$)|~{3,})")
 
 
 def reject_constant(value: str) -> NoReturn:
@@ -209,7 +210,7 @@ def validate_canvases(vault: Path, files: list[Path]) -> dict[str, Any]:
                 errors.append(f"{at}: {ref_err}")
                 continue
             assert target is not None
-            if target.suffix == ".canvas":
+            if target.suffix.lower() == ".canvas":
                 pending.append(target)
                 if embedded:
                     embeds[filename].add(target)
@@ -230,6 +231,11 @@ def validate_canvases(vault: Path, files: list[Path]) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vault", type=Path, required=True, help="Root used by file nodes")
     parser.add_argument("files", type=Path, nargs="+", help="Canvas paths, relative to vault")

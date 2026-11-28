@@ -15,8 +15,8 @@ $hives = @(
 foreach ($hive in $hives) {
   Get-ChildItem $hive | ForEach-Object {
     $p = Get-ItemProperty $_.PSPath
-    if ($p.InstallLocation -like 'D:*' -or $p.InstallSource -like 'd:*') {
-      [pscustomobject]@{ Key = $_.PSChildName; Name = $p.DisplayName; Location = $p.InstallLocation }
+    if ($p.InstallLocation -like 'D:*' -or $p.InstallSource -like 'D:*' -or $p.UninstallString -like '*D:\*' -or $p.DisplayIcon -like '*D:\*') {
+      [pscustomobject]@{ Key = $_.PSChildName; Name = $p.DisplayName; Location = $p.InstallLocation; Uninstall = $p.UninstallString }
     }
   }
 }
@@ -40,11 +40,18 @@ Scan for values whose data is a path under the dead root. This is the pass that 
 
 ```powershell
 function Scan-Hive([Microsoft.Win32.RegistryKey]$key, [string]$path, [System.Collections.Generic.List[string]]$list) {
+  $rx = '(?i)(^|[^A-Za-z])[Dd]:\\'
   foreach ($name in $key.GetValueNames()) {
     try {
       $value = $key.GetValue($name)
-      if ($value -is [string] -and $value -match '(?i)(^|[^A-Za-z])[Dd]:\\') {
+      if ($name -match $rx) {
+        $list.Add("$path`t$name`t[name-hit]")
+      } elseif ($value -is [string] -and $value -match $rx) {
         $list.Add("$path`t$name`t$value")
+      } elseif ($value -is [string[]]) {
+        foreach ($item in $value) {
+          if ($item -match $rx) { $list.Add("$path`t$name`t$item") }
+        }
       }
     } catch {}
   }
@@ -106,7 +113,7 @@ Delete the individual value or child key; never delete the parent store.
 
 ## 8. Orphaned MSI registrations
 
-An MSI product owns an `Uninstall\{GUID}` key plus an `Installer\UserData\<SID>\Products\<packed>` registration. To pack a product code, take the first three GUID groups and reverse their bytes: `{DDAB335A-D2ED-45F8-A921-8597CC411E20}` becomes `A533BADDDE2D8F549A125879CC14E102`. Search every `UserData\<SID>` tree for the display name before calling the `Uninstall` key orphaned. A live product uninstalls with `msiexec /X{GUID} /qn /norestart`; a product with both registration and directory gone is safe to delete as an orphan.
+An MSI product owns an `Uninstall\{GUID}` key plus an `Installer\UserData\<SID>\Products\<packed>` registration. To pack a product code, reverse the hex characters (nibbles) within each of the first three GUID groups, then swap the two hex characters of every byte across groups 4 and 5: `{DDAB335A-D2ED-45F8-A921-8597CC411E20}` becomes `A533BADDDE2D8F549A125879CC14E102`. Search every `UserData\<SID>` tree for the display name before calling the `Uninstall` key orphaned. A live product uninstalls with `msiexec /X{GUID} /qn /norestart`; a product with both registration and directory gone is safe to delete as an orphan.
 
 ## 9. Empty install directories
 
