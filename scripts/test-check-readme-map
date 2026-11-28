@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
 import subprocess
 import sys
 import tempfile
@@ -12,15 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check-readme-map"
-
-
-def load_module(path: Path, name: str):
-    loader = importlib.machinery.SourceFileLoader(name, str(path))
-    spec = importlib.util.spec_from_loader(name, loader)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+sys.path.insert(0, str(ROOT / "scripts"))
+import skill_repo  # noqa: E402
 
 
 def write_skill(repo: Path, rel_dir: str, name: str, *, manual: bool = False) -> None:
@@ -45,7 +36,7 @@ def expect_error(errors: list[str], phrase: str, label: str) -> None:
 
 
 def main() -> int:
-    mod = load_module(SCRIPT, "check_readme_map")
+    mod = skill_repo.load_script_module(SCRIPT, "check_readme_map")
 
     # 1. Live repo passes via CLI subprocess
     proc = subprocess.run(
@@ -77,18 +68,19 @@ def main() -> int:
         expect_error(errs, "Skill directories", "directory count drift")
         expect_error(errs, "Unique names", "missing unique count")
 
-        # 3. Complete flat README + hidden scratch skill ignored
+        # 3. Complete flat README + hidden scratch skill + nested fixture SKILL.md ignored
         (f1 / "README.md").write_text(
             "- **done** — demo\n- **to-note** — demo\n\n"
             "- **Skill directories**: 2\n- **Unique names**: 2\n",
             encoding="utf-8",
         )
         write_skill(f1, ".scratch/stray-skill", "stray-skill")
+        write_skill(f1, "done/tests/fixture-skill", "fixture-skill")
         errs = mod.check(f1)
         if errs:
-            fail(f"complete fixture with hidden scratch should pass: {errs}")
+            fail(f"complete fixture with hidden scratch and nested test fixture should pass: {errs}")
 
-        # 4. Sectioned README enforces 自动引用 vs 手动引用 and ignores unrelated bullets
+        # 4. Sectioned README enforces 自动引用 vs 手动引用 and ignores fenced code & unrelated bullets
         f2 = tmp / "sectioned"
         write_skill(f2, "auto-a", "auto-a", manual=False)
         write_skill(f2, "manual-b", "manual-b", manual=True)
@@ -96,6 +88,11 @@ def main() -> int:
             "# Demo\n\n"
             "## Intro\n"
             "- **NotASkill** — unrelated bold bullet outside sections\n\n"
+            "```markdown\n"
+            "### 自动引用\n"
+            "- **fenced-ghost** — inside code block\n"
+            "- **Skill directories**: 999\n"
+            "```\n\n"
             "## Skills\n\n"
             "### 自动引用（模型可自行触发）\n\n"
             "- **auto-a** — demo\n\n"
@@ -110,7 +107,20 @@ def main() -> int:
         if errs:
             fail(f"valid sectioned README should pass: {errs}")
 
-        # 5. Swapping auto/manual sections fails
+        # 5. ## Skills without both ### 自动引用 / ### 手动引用 headings fails (no silent flat downgrade)
+        (f2 / "README.md").write_text(
+            "## Skills\n\n"
+            "- **auto-a** — demo\n"
+            "- **manual-b** — demo\n\n"
+            "- **Skill directories**: 2\n"
+            "- **Unique names**: 2\n",
+            encoding="utf-8",
+        )
+        errs = mod.check(f2)
+        expect_error(errs, "missing '### 自动引用' heading", "missing auto heading")
+        expect_error(errs, "missing '### 手动引用' heading", "missing manual heading")
+
+        # 6. Swapping auto/manual sections fails
         (f2 / "README.md").write_text(
             "### 自动引用\n\n- **manual-b** — wrong\n\n"
             "### 手动引用\n\n- **auto-a** — wrong\n\n"
@@ -121,7 +131,7 @@ def main() -> int:
         expect_error(errs, "section mismatch for manual-b", "manual listed under auto")
         expect_error(errs, "section mismatch for auto-a", "auto listed under manual")
 
-        # 6. Duplicate skill listing in README fails
+        # 7. Duplicate skill listing in README fails
         (f2 / "README.md").write_text(
             "### 自动引用\n\n- **auto-a** — ok\n- **auto-a** — dup\n\n"
             "### 手动引用\n\n- **manual-b** — ok\n\n"
@@ -131,7 +141,7 @@ def main() -> int:
         errs = mod.check(f2)
         expect_error(errs, "duplicate skill auto-a", "duplicate README entry")
 
-        # 7. Duplicate skill name across directories fails
+        # 8. Duplicate skill name across directories fails
         f3 = tmp / "dupdirs"
         write_skill(f3, "alpha", "alpha")
         write_skill(f3, "obsidian-skills/alpha", "alpha")
@@ -142,7 +152,7 @@ def main() -> int:
         errs = mod.check(f3)
         expect_error(errs, "duplicate skill name alpha", "duplicate skill directory name")
 
-        # 8. obsidian-skills/AGENTS.md parity check
+        # 9. obsidian-skills/AGENTS.md parity check (scoped strictly to ## SKILLS)
         f4 = tmp / "obsidian"
         write_skill(f4, "obsidian-skills/to-note", "to-note")
         write_skill(f4, "obsidian-skills/vault-moc", "vault-moc")
@@ -151,6 +161,16 @@ def main() -> int:
             "- **Skill directories**: 2\n- **Unique names**: 2\n",
             encoding="utf-8",
         )
+        (f4 / "obsidian-skills" / "AGENTS.md").write_text(
+            "# obsidian-skills\n\n## SKILLS (2)\n| Skill | Description |\n|---|---|\n"
+            "| `to-note` | a |\n| `vault-moc` | b |\n\n"
+            "## OTHER TABLE\n| Flag | Meaning |\n|---|---|\n| `not-a-skill` | ignored |\n",
+            encoding="utf-8",
+        )
+        errs = mod.check(f4)
+        if errs:
+            fail(f"obsidian-skills/AGENTS.md table outside ## SKILLS should be ignored: {errs}")
+
         (f4 / "obsidian-skills" / "AGENTS.md").write_text(
             "# obsidian-skills\n\n## SKILLS (1)\n| Skill | Description |\n|---|---|\n"
             "| `to-note` | a |\n| `ghost` | b |\n",

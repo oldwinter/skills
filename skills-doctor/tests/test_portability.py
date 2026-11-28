@@ -110,6 +110,31 @@ class CatalogTests(unittest.TestCase):
         (folder / "SKILL.md").write_text("Read `worker-node` with `ssh`.", encoding="utf-8")
         self.assertEqual(set(tool_mentions(self.root, folder, {"node", "ssh"})), {"ssh"})
 
+    def test_tool_hints_do_not_match_plain_prose_between_two_code_spans(self):
+        folder = self.root / ".claude/skills/example"
+        (folder / "SKILL.md").write_text(
+            "Use `foo` just like `bar` and run `baz` on node with `qux`.\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(set(tool_mentions(self.root, folder, {"just", "node", "foo"})), {"foo"})
+
+    def test_duplicate_skill_flags_are_deduplicated(self):
+        self.data["capabilities"]["lark"]["probe"] = "local"
+        report = diagnose(
+            self.root,
+            self.data,
+            options("--skill", "example", "--skill", "example"),
+            which=lambda _: "/fake/lark-cli",
+        )
+        self.assertEqual(report["summary"]["skills"], 1)
+        self.assertEqual(report["summary"]["profiles"], 1)
+        self.assertEqual(len(report["results"]), 1)
+
+    def test_run_command_resolves_executable_via_shutil_which(self):
+        with patch("skills_doctor.probes.shutil.which", return_value=sys.executable):
+            result = run_command(["fake-shim-name", "-c", "print('ok')"], self.root, 2, dict(os.environ))
+        self.assertEqual((result.code, result.stdout.strip()), (0, "ok"))
+
     def test_public_example_is_valid_for_its_fictional_target(self):
         data = json.loads((SKILL / "references/catalog.example.json").read_text(encoding="utf-8"))
         self.data = data

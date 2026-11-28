@@ -41,6 +41,8 @@ ANSI_RE: Final = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r")
 SECTION_MARKER_RE: Final = re.compile(r"section_(start|end):(\d+(?:\.\d+)?):([A-Za-z0-9_.:-]+)")
 LINE_TS_RE: Final = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)\s+\S+\s+(.*)$")
 SCRIPT_SECTIONS: Final = frozenset({"step_script", "build_script"})
+GITHUB_COMPLETED_CONCLUSIONS: Final = frozenset({"success", "failure"})
+GITLAB_COMPLETED_STATUSES: Final = frozenset({"success", "failed"})
 CLI_TIMEOUT_SECONDS: Final = 60
 MAX_JOB_PAGES: Final = 50
 
@@ -63,24 +65,16 @@ def _run_cli(argv: list[str], *, env: dict[str, str] | None = None) -> subproces
         raise SystemExit(f"{argv[0]} timed out after {CLI_TIMEOUT_SECONDS}s") from exc
 
 
-def run_gh(args: list[str]) -> Any:
-    result = _run_cli(["gh", *args])
+def _run_json_cli(
+    argv: list[str],
+    label: str,
+    *,
+    env: dict[str, str] | None = None,
+    raw: bool = False,
+) -> Any:
+    result = _run_cli(argv, env=env)
     if result.returncode != 0:
-        raise SystemExit(f"gh {' '.join(args)} failed: {result.stderr.strip()}")
-    text = result.stdout.strip()
-    if not text:
-        return None
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise SystemExit(f"gh {' '.join(args)} returned invalid JSON: {exc}") from exc
-
-
-def run_glab_api(path: str, *, host: str | None = None, raw: bool = False) -> Any:
-    env = {**os.environ, "GITLAB_HOST": host} if host else None
-    result = _run_cli(["glab", "api", path], env=env)
-    if result.returncode != 0:
-        raise SystemExit(f"glab api {path} failed: {result.stderr.strip()}")
+        raise SystemExit(f"{label} failed: {result.stderr.strip()}")
     if raw:
         return result.stdout
     text = result.stdout.strip()
@@ -89,11 +83,35 @@ def run_glab_api(path: str, *, host: str | None = None, raw: bool = False) -> An
     try:
         return json.loads(text)
     except json.JSONDecodeError as exc:
-        raise SystemExit(f"glab api {path} returned invalid JSON: {exc}") from exc
+        raise SystemExit(f"{label} returned invalid JSON: {exc}") from exc
+
+
+def run_gh(args: list[str]) -> Any:
+    return _run_json_cli(["gh", *args], f"gh {' '.join(args)}")
+
+
+def run_glab_api(path: str, *, host: str | None = None, raw: bool = False) -> Any:
+    env = {**os.environ, "GITLAB_HOST": host} if host else None
+    return _run_json_cli(["glab", "api", path], f"glab api {path}", env=env, raw=raw)
+
+
+def _paginate_100(fetch_page: Callable[[int], list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for page in range(1, MAX_JOB_PAGES + 1):
+        batch = fetch_page(page)
+        items.extend(batch)
+        if len(batch) < 100:
+            break
+    return items
 
 
 def parse_time(value: str | None) -> dt.datetime | None:
-    return dt.datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+    if not value:
+        return None
+    try:
+        return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def seconds(start: dt.datetime | None, end: dt.datetime | None) -> float:
@@ -192,7 +210,7 @@ def completed_runs(
     if workflow:
         args += ["--workflow", workflow]
     runs = gh_fn(args) or []
-    return [run for run in runs if run.get("conclusion")]
+    return [run for run in runs if run.get("conclusion") in GITHUB_COMPLETED_CONCLUSIONS]
 
 
 def _fetch_github_run_jobs(
@@ -200,14 +218,11 @@ def _fetch_github_run_jobs(
     run_id: Any,
     gh: Callable[[list[str]], Any],
 ) -> list[dict[str, Any]]:
-    all_jobs: list[dict[str, Any]] = []
-    for page in range(1, MAX_JOB_PAGES + 1):
+    def fetch_page(page: int) -> list[dict[str, Any]]:
         payload = gh(["api", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100&page={page}"])
-        batch = (payload or {}).get("jobs", []) if isinstance(payload, dict) else []
-        all_jobs.extend(batch)
-        if len(batch) < 100:
-            break
-    return all_jobs
+        return (payload or {}).get("jobs", []) if isinstance(payload, dict) else []
+
+    return _paginate_100(fetch_page)
 
 
 def collate(
@@ -221,11 +236,18 @@ def collate(
     jobs: dict[str, list[dict[str, Any]]] = defaultdict(list)
     steps: dict[str, list[float]] = defaultdict(list)
     for run in runs:
-        for job in _fetch_github_run_jobs(repo, run["databaseId"], gh_fn):
+        run_id = run.get("databaseId")
+        if run_id is None:
+            continue
+        for job in _fetch_github_run_jobs(repo, run_id, gh_fn):
+            conclusion = job.get("conclusion")
+            if conclusion is not None and conclusion not in GITHUB_COMPLETED_CONCLUSIONS:
+                continue
+            name = job.get("name")
             started = parse_time(job.get("started_at"))
             completed = parse_time(job.get("completed_at"))
             created = parse_time(job.get("created_at")) or parse_time(run.get("createdAt"))
-            if started is None or completed is None:
+            if not name or started is None or completed is None:
                 continue
             setup = 0.0
             work = 0.0
@@ -234,18 +256,18 @@ def collate(
                 duration = seconds(
                     parse_time(step.get("started_at")), parse_time(step.get("completed_at"))
                 )
-                name = str(step.get("name", ""))
-                if setup_pattern.search(name.lower()):
+                step_name = str(step.get("name", ""))
+                if setup_pattern.search(step_name.lower()):
                     setup += duration
                 else:
                     work += duration
-                steps[name].append(round(duration, 1))
+                steps[step_name].append(round(duration, 1))
                 if duration > 0.4:
-                    slow_steps.append((name, round(duration, 1)))
-            jobs[job["name"]].append(
+                    slow_steps.append((step_name, round(duration, 1)))
+            jobs[str(name)].append(
                 {
-                    "run": run["databaseId"],
-                    "conclusion": job.get("conclusion"),
+                    "run": run_id,
+                    "conclusion": conclusion,
                     "queue": round(seconds(created, started), 1),
                     "total": round(seconds(started, completed), 1),
                     "setup": round(setup, 1),
@@ -306,12 +328,15 @@ def split_gitlab_trace(
             if not (setup_pattern.search(cmd.lower()) or GITLAB_CMD_SETUP_RE.search(cmd)):
                 work_start = line_ts
 
-    if work_start is not None and start_dt is not None:
+    if work_start is not None and (start_dt is not None or total > 0 or step_script_end_ts is not None):
         end_dt = step_script_end_ts or finish_dt or work_start
-        work_s = max(0.0, min(total, (end_dt - work_start).total_seconds())) if total > 0 else max(
-            0.0, (end_dt - work_start).total_seconds()
+        raw_work = max(0.0, (end_dt - work_start).total_seconds())
+        work_s = min(total, raw_work) if total > 0 else raw_work
+        setup_s = (
+            max(0.0, total - work_s)
+            if total > 0
+            else seconds(start_dt or step_script_start_ts, work_start)
         )
-        setup_s = max(0.0, total - work_s) if total > 0 else seconds(step_script_start_ts or start_dt, work_start)
     else:
         step_total = sum(dur for name, dur in section_durations if name in SCRIPT_SECTIONS)
         if step_total > 0 or section_durations:
@@ -336,19 +361,19 @@ def completed_gitlab_pipelines(
 ) -> list[dict[str, Any]]:
     glab_fn = glab or run_glab_api
     pipelines: list[dict[str, Any]] = []
-    page = 1
-    while len(pipelines) < limit:
+    for page in range(1, MAX_JOB_PAGES + 1):
+        if len(pipelines) >= limit:
+            break
         batch = glab_fn(f"projects/{project}/pipelines?per_page=100&page={page}", host=host) or []
         if not batch:
             break
         for pipe in batch:
-            if pipe.get("status") in ("success", "failed"):
+            if pipe.get("status") in GITLAB_COMPLETED_STATUSES:
                 pipelines.append(pipe)
                 if len(pipelines) >= limit:
                     break
         if len(batch) < 100:
             break
-        page += 1
     return pipelines
 
 
@@ -358,13 +383,10 @@ def _fetch_gitlab_pipeline_jobs(
     host: str | None,
     glab: Callable[..., Any],
 ) -> list[dict[str, Any]]:
-    all_jobs: list[dict[str, Any]] = []
-    for page in range(1, MAX_JOB_PAGES + 1):
-        batch = glab(f"projects/{project}/pipelines/{pid}/jobs?per_page=100&page={page}", host=host) or []
-        all_jobs.extend(batch)
-        if len(batch) < 100:
-            break
-    return all_jobs
+    def fetch_page(page: int) -> list[dict[str, Any]]:
+        return glab(f"projects/{project}/pipelines/{pid}/jobs?per_page=100&page={page}", host=host) or []
+
+    return _paginate_100(fetch_page)
 
 
 def collate_gitlab(
@@ -381,22 +403,26 @@ def collate_gitlab(
     steps: dict[str, list[float]] = defaultdict(list)
     sampled: dict[str, int] = defaultdict(int)
     for pipe in pipelines:
-        pid = pipe["id"]
+        pid = pipe.get("id")
+        if pid is None:
+            continue
         for job in _fetch_gitlab_pipeline_jobs(project, pid, host, glab_fn):
             status = job.get("status")
             duration = job.get("duration")
-            if status not in ("success", "failed") or duration is None:
+            raw_name = job.get("name")
+            if status not in GITLAB_COMPLETED_STATUSES or duration is None or not raw_name:
                 continue
-            name = str(job["name"])
+            name = str(raw_name)
             queue_s = round(float(job.get("queued_duration") or 0.0), 1)
             total_s = round(float(duration), 1)
             setup_s: float | None = None
             work_s: float | None = None
             slow_steps: list[tuple[str, float]] = []
-            if sampled[name] < trace_samples:
+            job_id = job.get("id")
+            if job_id is not None and sampled[name] < trace_samples:
                 sampled[name] += 1
                 trace = glab_fn(
-                    f"projects/{project}/jobs/{job['id']}/trace", host=host, raw=True
+                    f"projects/{project}/jobs/{job_id}/trace", host=host, raw=True
                 )
                 setup_s, work_s, slow_steps = split_gitlab_trace(
                     str(trace or ""),
@@ -421,11 +447,7 @@ def collate_gitlab(
     return {"jobs": jobs, "steps": steps}
 
 
-def average(values: list[float]) -> float:
-    return round(sum(values) / len(values), 1) if values else 0.0
-
-
-def average_optional(values: list[float]) -> float | None:
+def _avg(values: list[float]) -> float | None:
     return round(sum(values) / len(values), 1) if values else None
 
 
@@ -438,10 +460,10 @@ def summarize(collated: dict[str, Any]) -> dict[str, Any]:
             {
                 "job": name,
                 "runs": len(samples),
-                "queue_avg": average([sample["queue"] for sample in samples]),
-                "total_avg": average([sample["total"] for sample in samples]),
-                "setup_avg": average_optional(setups),
-                "work_avg": average_optional(works),
+                "queue_avg": _avg([sample["queue"] for sample in samples]) or 0.0,
+                "total_avg": _avg([sample["total"] for sample in samples]) or 0.0,
+                "setup_avg": _avg(setups),
+                "work_avg": _avg(works),
                 "total_max": max(sample["total"] for sample in samples),
                 "queue_max": max(sample["queue"] for sample in samples),
                 "slowest_sample": max(samples, key=lambda sample: sample["total"]),
@@ -449,7 +471,7 @@ def summarize(collated: dict[str, Any]) -> dict[str, Any]:
         )
     rows.sort(key=lambda row: (row["total_avg"] + row["queue_avg"]), reverse=True)
     slow_steps = [
-        {"step": name, "avg_seconds": average(values), "samples": len(values)}
+        {"step": name, "avg_seconds": _avg(values) or 0.0, "samples": len(values)}
         for name, values in collated["steps"].items()
     ]
     slow_steps.sort(key=lambda row: row["avg_seconds"], reverse=True)
@@ -462,7 +484,7 @@ def _fmt_opt(value: float | None) -> str:
 
 def print_report(summary: dict[str, Any], repo: str, scope: str | None) -> None:
     print(f"repo {repo} | workflow {scope or 'all'} | {len(summary['jobs'])} jobs ranked by queue + run\n")
-    print(f"{'job':30} {'n':>3} {'queue':>7} {'setup':>7} {'run':>7} {'wall':>7} {'max':>7}")
+    print(f"{'job':30} {'n':>3} {'queue':>7} {'setup':>7} {'work':>7} {'run':>7} {'max':>7}")
     for row in summary["jobs"]:
         print(
             f"{row['job'][:30]:30} {row['runs']:3} {row['queue_avg']:7.1f} "

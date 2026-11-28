@@ -3,8 +3,6 @@
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
 import shutil
 import subprocess
 import sys
@@ -13,15 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "check-skill-contracts"
-
-
-def load_module(path: Path, name: str):
-    loader = importlib.machinery.SourceFileLoader(name, str(path))
-    spec = importlib.util.spec_from_loader(name, loader)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+sys.path.insert(0, str(ROOT / "scripts"))
+import skill_repo  # noqa: E402
 
 
 def fail(msg: str) -> None:
@@ -30,7 +21,7 @@ def fail(msg: str) -> None:
 
 
 def main() -> int:
-    mod = load_module(SCRIPT, "check_skill_contracts")
+    mod = skill_repo.load_script_module(SCRIPT, "check_skill_contracts")
 
     # 1. Live tree passes via real CLI invocation
     proc = subprocess.run(
@@ -80,19 +71,26 @@ def main() -> int:
                 fail(f"should name {skill!r} for {label}, got:\n{joined}")
             return errs
 
-        # Valid skill: resolvable links, skipped targets, nested fences, inline code, portable homes
+        # Valid skill: resolvable links, skipped targets, nested fences, inline code,
+        # angle-bracketed space path, balanced parens, reference-style links, portable homes
         reset()
         p = write_skill("demo", "demo", '"A demo skill used by the contract fixtures."')
         (scratch / "demo" / "references").mkdir()
         (scratch / "demo" / "references" / "guide.md").write_text(
             "See [back](../SKILL.md) and `inline [ignored](nope.md)`.\n", encoding="utf-8"
         )
+        (scratch / "demo" / "references" / "my guide.md").write_text("ok\n", encoding="utf-8")
+        (scratch / "demo" / "references" / "foo(1).md").write_text("ok\n", encoding="utf-8")
+        (scratch / "demo" / "references" / "badge.png").write_bytes(b"PNG")
         p.write_text(
             p.read_text(encoding="utf-8")
             + "\nSee [guide](references/guide.md#usage), [dir](references), "
             "[query](references/guide.md?raw=1), [web](https://example.com/docs), "
             "[mail](mailto:maintainers@example.com), [top](#contract), "
-            "[placeholder](references/<name>.md), and [tpl]({{rulesPath}}).\n\n"
+            "[placeholder](references/<name>.md), [tpl]({{rulesPath}}), "
+            "[spaced](<references/my guide.md>), [parens](references/foo(1).md), "
+            "[![badge](references/badge.png)](references/guide.md), and [reflink][g].\n\n"
+            "[g]: references/guide.md\n\n"
             "````markdown\n"
             "```text\n"
             "[fenced example](references/does-not-exist.md)\n"
@@ -112,11 +110,100 @@ def main() -> int:
         )
         expect_pass("hidden scratch directories should be ignored")
 
-        # Broken link inside references/*.md is now caught
+        # Nested fixture SKILL.md inside tests/ is NOT misclassified as a published skill
+        (scratch / "demo" / "tests" / "fixture-skill").mkdir(parents=True)
+        (scratch / "demo" / "tests" / "fixture-skill" / "SKILL.md").write_text(
+            "---\nname: wrong-name\ndescription: ok\n---\n", encoding="utf-8"
+        )
+        expect_pass("nested fixture SKILL.md under tests/ should not be discovered as published skill")
+
+        # CommonMark §4.5: line-start inline triple backticks must NOT open a fence and hide later broken links
+        reset()
+        p = write_skill("demo", "demo", '"Inline triple backtick test."')
+        p.write_text(
+            p.read_text(encoding="utf-8")
+            + "\n```code``` inline span at line start\n"
+            + "Broken [after](missing.md).\n",
+            encoding="utf-8",
+        )
+        expect_fail("line-start inline triple backtick does not swallow links", "missing relative link", "missing.md")
+
+        # Nested image link target is validated
+        reset()
+        p = write_skill("demo", "demo", '"Nested image link test."')
+        (scratch / "demo" / "img.png").write_bytes(b"PNG")
+        p.write_text(
+            p.read_text(encoding="utf-8") + "\n[![alt](img.png)](missing-target.md)\n",
+            encoding="utf-8",
+        )
+        expect_fail("nested image-link broken outer href", "missing relative link", "missing-target.md")
+
+        # Reference-style broken link is caught
+        reset()
+        p = write_skill("demo", "demo", '"Reference link test."')
+        p.write_text(
+            p.read_text(encoding="utf-8") + "\nSee [ref][r].\n\n[r]: missing-ref.md\n",
+            encoding="utf-8",
+        )
+        expect_fail("broken reference-style link", "missing relative link", "missing-ref.md")
+
+        # Backslash in relative link is rejected
+        reset()
+        p = write_skill("demo", "demo", '"Backslash link test."')
+        (scratch / "demo" / "references").mkdir()
+        (scratch / "demo" / "references" / "guide.md").write_text("ok\n", encoding="utf-8")
+        p.write_text(
+            p.read_text(encoding="utf-8") + "\nSee [g](references\\guide.md).\n",
+            encoding="utf-8",
+        )
+        expect_fail("backslash relative link", "backslash in relative link", "guide.md")
+
+        # Relative link escaping repo is caught
+        reset()
+        p = write_skill("demo", "demo", '"Repo escape test."')
+        p.write_text(
+            p.read_text(encoding="utf-8") + "\nSee [out](../../../etc/passwd).\n",
+            encoding="utf-8",
+        )
+        expect_fail("link escaping repo", "relative link escapes repo", "demo")
+
+        # ADR-001: relative link escaping standalone skill directory is rejected
+        reset()
+        (scratch / "README.md").write_text("# root\n", encoding="utf-8")
+        p = write_skill("demo", "demo", '"Self-containment test."')
+        p.write_text(
+            p.read_text(encoding="utf-8") + "\nSee [root](../README.md).\n",
+            encoding="utf-8",
+        )
+        expect_fail("link escaping standalone skill", "relative link escapes skill 'demo'", "README.md")
+
+        # ADR-001 allowlist: loop-triage-github -> ../loop-kit/ is permitted
+        reset()
+        write_skill("loop-kit", "loop-kit", '"Loop base."')
+        (scratch / "loop-kit" / "references").mkdir()
+        (scratch / "loop-kit" / "references" / "desk.md").write_text("ok\n", encoding="utf-8")
+        p = write_skill("loop-triage-github", "loop-triage-github", '"Loop tick."')
+        p.write_text(
+            p.read_text(encoding="utf-8") + "\nSee [desk](../loop-kit/references/desk.md).\n",
+            encoding="utf-8",
+        )
+        expect_pass("loop-triage-github cross-skill link to loop-kit is allowlisted")
+
+        # Broken link inside references/*.md is caught
+        reset()
+        p = write_skill("demo", "demo", '"Ref link test."')
+        (scratch / "demo" / "references").mkdir()
         (scratch / "demo" / "references" / "guide.md").write_text(
             "Broken [ref](does-not-exist.md).\n", encoding="utf-8"
         )
         expect_fail("broken link in references/*.md", "missing relative link", "guide.md")
+
+        # Unreadable non-UTF-8 Markdown file is reported, not silently skipped
+        reset()
+        write_skill("demo", "demo", '"Encoding check."')
+        (scratch / "demo" / "references").mkdir()
+        (scratch / "demo" / "references" / "bad.md").write_bytes(b"\xff\xfeinvalid")
+        expect_fail("non-UTF-8 Markdown file", "unreadable Markdown file", "bad.md")
 
         # Case mismatch in relative link is caught even on case-insensitive macOS/Windows,
         # including when repo is passed through an unresolved symlink path.
@@ -175,6 +262,13 @@ def main() -> int:
         expect_fail("block scalar", "block-scalar description", "demo")
 
         reset()
+        (scratch / "demo").mkdir()
+        (scratch / "demo" / "SKILL.md").write_text(
+            "---\nname: demo\ndescription: |2\n  indented block\n---\n", encoding="utf-8"
+        )
+        expect_fail("indented block scalar |2", "block-scalar description", "demo")
+
+        reset()
         write_skill("demo", "demo", '"> 5 minutes latency budget."')
         expect_fail("quoted angle bracket rejected for angle bracket, not block scalar", "angle bracket", "demo")
 
@@ -195,6 +289,34 @@ def main() -> int:
         expect_pass("quoted description with ': ' and trailing comment")
 
         reset()
+        write_skill("demo", "demo", '"hello"#missing-space-before-comment')
+        expect_fail("missing space before # after closing quote", "invalid description scalar", "demo")
+
+        reset()
+        write_skill("demo", "demo", "Fix PR #123 and more")
+        expect_fail("unquoted # comment in description", "unquoted '#' comment", "demo")
+
+        reset()
+        write_skill("demo", "demo", "- runs tests")
+        expect_fail("unquoted leading dash-space", "YAML indicator", "demo")
+
+        reset()
+        write_skill("demo", "demo", "? query")
+        expect_fail("unquoted leading question-space", "YAML indicator", "demo")
+
+        reset()
+        write_skill("demo", "demo", "[bracketed")
+        expect_fail("unquoted YAML indicator [", "YAML indicator", "demo")
+
+        reset()
+        write_skill("demo", "demo", '"ok"', extra="metadata: foo: bar")
+        expect_fail("extra frontmatter key with unquoted ': '", "invalid frontmatter scalar for 'metadata'", "demo")
+
+        reset()
+        write_skill("demo", "demo", '"ok"', extra="name: demo")
+        expect_fail("duplicate frontmatter key", "duplicate frontmatter key 'name'", "demo")
+
+        reset()
         write_skill("demo", "demo", '"unterminated quote')
         expect_fail("unterminated quoted description", "invalid description scalar", "demo")
 
@@ -205,6 +327,10 @@ def main() -> int:
         reset()
         write_skill("demo", "demo", '"ok"', extra="disable_model_invocation: true")
         expect_fail("underscore typo in disable-model-invocation", "disable_model_invocation", "demo")
+
+        reset()
+        write_skill("demo", "demo", '"Manual skill."', extra='disable-model-invocation: "true"')
+        expect_fail("quoted disable-model-invocation rejected", "must be unquoted true", "demo")
 
         reset()
         write_skill("bad_name", "bad_name", '"Underscores are not hyphen-case."')
@@ -232,12 +358,13 @@ def main() -> int:
         write_skill("nested/demo", "demo", '"second"')
         expect_fail("duplicate skill name across dirs", "duplicate skill name", "demo")
 
-        # Personal paths (macOS, Linux, Windows)
+        # Personal paths (macOS, Linux, Windows uppercase & lowercase)
         user = "fixtureuser"
         for label, snippet in (
             ("macOS home path", f"\nNotes live in /Users/{user}/Documents.\n"),
             ("Linux home path", f"\nHome is /home/{user}/work.\n"),
             ("Windows home path", f"\nTemp is C:\\Users\\{user}\\AppData.\n"),
+            ("Windows lowercase home path", f"\nTemp is c:\\users\\{user}\\appdata.\n"),
         ):
             reset()
             p = write_skill("demo", "demo", '"No device paths."')
@@ -258,6 +385,22 @@ def main() -> int:
             "policy:\n  allow_implicit_invocation: true\n"
         )
         expect_pass("valid openai.yaml")
+
+        reset()
+        write_skill("demo", "demo", '"A demo skill."')
+        write_yaml(
+            'interface:\n  display_name: [broken\n  short_description: "ok"\n'
+            '  default_prompt: "Use $demo"\npolicy:\n  allow_implicit_invocation: true\n'
+        )
+        expect_fail("YAML indicator in openai.yaml", "invalid agents/openai.yaml", "demo")
+
+        reset()
+        write_skill("demo", "demo", '"A demo skill."')
+        write_yaml(
+            'interface:\n  display_name: "Demo"\n  short_description: "ok"\n'
+            '  default_prompt: "Use $demo"\npolicy:\n  allow_implicit_invocation: "true"\n'
+        )
+        expect_fail("quoted boolean in openai.yaml", "must be unquoted true or false", "demo")
 
         reset()
         write_skill("demo", "demo", '"A demo skill."')
@@ -290,7 +433,7 @@ def main() -> int:
             "policy:\n  allow_implicit_invocation: maybe\n"
         )
         errs = expect_fail("word-boundary prompt and non-boolean flag", "does not invoke", "demo")
-        if "must be true or false" not in "\n".join(errs):
+        if "must be unquoted true or false" not in "\n".join(errs):
             fail("should also report non-boolean allow_implicit_invocation")
 
         reset()
@@ -346,14 +489,14 @@ def main() -> int:
 
         reset()
         write_skill("demo", "demo", '"Bad marker."', extra="disable-model-invocation: false")
-        expect_fail("disable-model-invocation false", "disable-model-invocation must be true", "demo")
+        expect_fail("disable-model-invocation false", "disable-model-invocation must be unquoted true", "demo")
 
-        # Script-bearing skill must ship tests/test_*.py
+        # Script-bearing skill (including extensionless shebang script) must ship tests/test_*.py
         reset()
         write_skill("demo", "demo", '"Has script without tests."')
         (scratch / "demo" / "scripts").mkdir()
-        (scratch / "demo" / "scripts" / "tool.py").write_text("print('hi')\n", encoding="utf-8")
-        expect_fail("script without tests", "missing tests/test_*.py", "demo")
+        (scratch / "demo" / "scripts" / "tool").write_text("#!/usr/bin/env python3\nprint('hi')\n", encoding="utf-8")
+        expect_fail("extensionless script without tests", "missing tests/test_*.py", "demo")
         (scratch / "demo" / "tests").mkdir()
         (scratch / "demo" / "tests" / "test_tool.py").write_text("# ok\n", encoding="utf-8")
         expect_pass("script with tests/test_*.py")

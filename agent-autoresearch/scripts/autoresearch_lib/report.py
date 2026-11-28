@@ -1,26 +1,48 @@
-"""Status formatting, trial verdicts, SVG chart, HTML report, and Markdown summary."""
+"""Status/log formatting, trial verdicts, SVG chart, HTML report, and Markdown summary."""
 
 from __future__ import annotations
 
 import html
-from pathlib import Path
-from typing import Any, Dict, List, Optional
+import json
+from typing import Any, Dict, List, Optional, Set
 
-from autoresearch_lib.common import FAILED, fmt, gain, minutes_left, pct, short
+from autoresearch_lib.common import (
+    COUNT_ORDER,
+    FAILED,
+    RECENT,
+    ar_hint,
+    fmt,
+    gain,
+    minutes_left,
+    pct,
+    short,
+    threshold,
+)
 from autoresearch_lib.state import Session, State, effective
 
 
+def format_counts(counts: Dict[str, int]) -> str:
+    """Format trial status counts in canonical display order."""
+    ordered = [f"{counts[k]} {k}" for k in COUNT_ORDER if counts.get(k)]
+    extras = [f"{v} {k}" for k, v in counts.items() if k not in COUNT_ORDER and v]
+    return ", ".join(ordered + extras)
+
+
+def format_secondary(metrics: Dict[str, float], baseline_metrics: Optional[Dict[str, float]] = None) -> str:
+    base = baseline_metrics or {}
+    return "  ".join(
+        f"{k} {fmt(v)}" + (f" (base {fmt(base[k])})" if k in base else "")
+        for k, v in metrics.items()
+    )
+
+
 def progress_line(state: State, session: Session) -> str:
+    _ = session
     assert state.baseline is not None
-    counts = state.counts()
     parts = [f"{len(state.trials)}" + (f"/{state.max_iterations}" if state.max_iterations else "") + " trials"]
-    tally = [
-        f"{counts[k]} {k}"
-        for k in ("keep", "undone", "discard", "crash", "timeout", "checks_failed")
-        if counts.get(k)
-    ]
+    tally = format_counts(state.counts())
     if tally:
-        parts.append(", ".join(tally))
+        parts.append(tally)
     left = minutes_left(state.deadline)
     if left is not None:
         parts.append(f"{max(left, 0):.0f} min left")
@@ -71,6 +93,146 @@ def trial_row(trial: Dict[str, Any], notes: Dict[int, List[str]], *, status_over
     return row
 
 
+def format_status(state: State, session: Session, *, as_json: bool = False) -> str:
+    assert state.config is not None and state.baseline is not None
+    payload = status_payload(state, session)
+    if as_json:
+        return json.dumps(payload, indent=2, ensure_ascii=False)
+    config = state.config
+    metric = config["metric"]
+    ar = ar_hint(session.rel(session.launcher))
+    lines = [
+        f"agent-autoresearch: {config['goal']}",
+        (
+            f"state {payload['state'].upper()}"
+            + (f" ({payload['reason']})" if payload["reason"] else "")
+            + f" | branch {config['branch']} | segment {config['segment']}"
+        ),
+    ]
+    target = f" | target {fmt(state.target)}" if state.target is not None else ""
+    lines.append(
+        f"metric {metric['name']} ({metric['direction']} is better) | baseline {fmt(state.baseline['metric'])} | "
+        f"best {fmt(state.best_metric)} ({pct(state.best_metric, state.baseline['metric'])}) @ {short(state.best_commit)}{target}"
+    )
+    lines.append("progress: " + progress_line(state, session) + f" | {state.streak()} without a keep")
+    floor = state.noise_floor()
+    if floor is not None:
+        lines.append(f"noise floor (MAD): {fmt(floor)}" + (" (deterministic)" if floor == 0 else ""))
+    checks = f"`{config['checks']}`" if config.get("checks") else "none"
+    lines.append(
+        f"measure: `{config['measure']}` x{config['runs']} (timeout {config['timeout']}s, "
+        f"min delta {fmt(threshold(config, state.best_metric))}) | checks: {checks}"
+    )
+    lines.append(f"scope: {', '.join(config['scope'])} | protected: {', '.join(config['protect']) or 'none'}")
+    recent = state.trials[-RECENT:]
+    if recent:
+        lines.append(f"recent trials ({len(recent)} of {len(state.trials)}; full list: {ar} log):")
+        for trial in recent:
+            lines.append(trial_row(trial, state.notes, status_override=state.effective_status(trial)))
+    if session.pending_pid.exists():
+        lines.append(f"a detached trial may be running; collect it with `{ar} wait`")
+    lines.append(f"files: {session.rel(session.program)} | {session.rel(session.ideas)} | {session.rel(session.log)}")
+    if payload["state"] == "active":
+        lines.append(f'next: continue the loop: one hypothesis, edit in scope, `{ar} trial --description "..."`.')
+    else:
+        lines.append(f"next: the session is {payload['state']}; report results (`{ar} report`) or `{ar} resume` to continue.")
+    return "\n".join(lines)
+
+
+def _tsv_baseline_row(entry: Dict[str, Any], keys: List[str], *, label: str) -> str:
+    bm = entry.get("metrics") or {}
+    return "\t".join(
+        [
+            "0",
+            short(entry.get("commit")),
+            str(entry["metric"]),
+            "baseline",
+            *[str(bm.get(k, "")) for k in keys],
+            label,
+        ]
+    )
+
+
+def _tsv_trial_row(trial: Dict[str, Any], keys: List[str], status_label: str) -> str:
+    metrics = trial.get("metrics") or {}
+    return "\t".join(
+        [
+            str(trial["run"]),
+            short(trial.get("commit")),
+            "" if trial.get("metric") is None else str(trial["metric"]),
+            status_label,
+            *[str(metrics.get(k, "")) for k in keys],
+            trial["description"].replace("\t", " "),
+        ]
+    )
+
+
+def format_log(
+    state: State,
+    entries: List[Dict[str, Any]],
+    *,
+    show_all: bool = False,
+    as_tsv: bool = False,
+    as_json: bool = False,
+) -> str:
+    assert state.config is not None and state.baseline is not None
+    trials = [e for e in entries if e.get("type") == "trial"] if show_all else state.trials
+    if as_json:
+        return json.dumps(trials, indent=2, ensure_ascii=False)
+
+    all_undone: Set[str] = (
+        {e["commit"] for e in entries if e.get("type") == "undo" and e.get("commit")}
+        if show_all
+        else state.undone_commits
+    )
+
+    def effective_label(trial: Dict[str, Any]) -> str:
+        commit = trial.get("commit")
+        if trial.get("status") == "keep" and commit and commit in all_undone:
+            return "undone"
+        return str(trial["status"])
+
+    if as_tsv:
+        keys: List[str] = []
+        for trial in trials:
+            for key in trial.get("metrics") or {}:
+                if key not in keys:
+                    keys.append(key)
+        name = state.config["metric"]["name"]
+        lines = ["\t".join(["run", "commit", name, "status", *keys, "description"])]
+        if show_all:
+            for entry in entries:
+                if entry.get("type") == "baseline":
+                    seg = entry.get("segment", 0)
+                    lines.append(_tsv_baseline_row(entry, keys, label=f"baseline (segment {seg})"))
+                elif entry.get("type") == "trial":
+                    lines.append(_tsv_trial_row(entry, keys, effective_label(entry)))
+        else:
+            lines.append(_tsv_baseline_row(state.baseline, keys, label="baseline"))
+            for trial in trials:
+                lines.append(_tsv_trial_row(trial, keys, effective_label(trial)))
+        return "\n".join(lines)
+
+    if show_all:
+        all_notes: Dict[int, List[str]] = {}
+        for entry in entries:
+            if entry.get("type") == "note":
+                all_notes.setdefault(entry.get("run") or 0, []).append(entry["text"])
+        lines = []
+        for entry in entries:
+            if entry.get("type") == "baseline":
+                seg = entry.get("segment", 0)
+                lines.append(f"baseline (segment {seg}) {fmt(entry['metric'])} @ {short(entry.get('commit'))}")
+            elif entry.get("type") == "trial":
+                lines.append(trial_row(entry, all_notes, status_override=effective_label(entry)))
+        return "\n".join(lines)
+
+    lines = [f"baseline {fmt(state.baseline['metric'])} @ {short(state.baseline['commit'])}"]
+    for trial in trials:
+        lines.append(trial_row(trial, state.notes, status_override=effective_label(trial)))
+    return "\n".join(lines)
+
+
 def print_trial(session: Session, state: State, entry: Dict[str, Any], result: Dict[str, Any]) -> None:
     assert state.config is not None and state.baseline is not None
     config = state.config
@@ -78,7 +240,7 @@ def print_trial(session: Session, state: State, entry: Dict[str, Any], result: D
     run = entry["run"]
     status = entry["status"]
     best_before = entry["best_before"]
-    ar = session.rel(session.launcher)
+    ar = ar_hint(session.rel(session.launcher))
     if entry.get("metric") is not None:
         head = (
             f"#{run} {status.upper()}  {name} {fmt(entry['metric'])}  "
@@ -93,14 +255,7 @@ def print_trial(session: Session, state: State, entry: Dict[str, Any], result: D
     if entry.get("kept_as") == "simplification":
         print("  kept as a simplification: metric not worse, code simpler")
     if entry.get("metrics"):
-        base = state.baseline.get("metrics") or {}
-        print(
-            "  secondary: "
-            + "  ".join(
-                f"{k} {fmt(v)}" + (f" (base {fmt(base[k])})" if k in base else "")
-                for k, v in entry["metrics"].items()
-            )
-        )
+        print("  secondary: " + format_secondary(entry["metrics"], state.baseline.get("metrics")))
     if status in FAILED:
         if result.get("tail"):
             print("  output tail:")
@@ -142,7 +297,7 @@ def print_trial(session: Session, state: State, entry: Dict[str, Any], result: D
             f"if the idea still has merit, fix it: `{ar} restore {run}`, repair, trial again; otherwise move on."
         )
     else:
-        hints.append(f"record why it lost (`{ar} note --run {run} \"...\"`), then try the next hypothesis.")
+        hints.append(f'record why it lost (`{ar} note --run {run} "..."`), then try the next hypothesis.')
     streak = state.streak()
     if streak >= 3:
         hints.append(
@@ -150,7 +305,7 @@ def print_trial(session: Session, state: State, entry: Dict[str, Any], result: D
             "then try something structurally different."
         )
     if len(state.trials) % 5 == 0:
-        hints.append("update the \"What's been tried\" section of .autoresearch/program.md.")
+        hints.append('update the "What\'s been tried" section of .autoresearch/program.md.')
     print("next: keep going. " + " ".join(hints))
 
 
@@ -223,8 +378,7 @@ def render_html(state: State, ideas: str) -> str:
             f'<td><code>{short(trial.get("commit"))}</code></td><td>{html.escape(trial["description"])}</td>'
             f'<td class="muted">{detail}</td></tr>'
         )
-    counts = state.counts()
-    summary = ", ".join(f"{v} {k}" for k, v in counts.items() if v)
+    summary = format_counts(state.counts())
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Autoresearch Report</title>
@@ -263,18 +417,16 @@ def _md_cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
-def render_summary(state: State, ideas: str, repo: Path) -> str:
-    _ = repo
+def render_summary(state: State, ideas: str) -> str:
     assert state.config is not None and state.baseline is not None
     config = state.config
     name = config["metric"]["name"]
-    counts = state.counts()
     lines = [
         f"# Autoresearch: {config['goal']}",
         "",
         f"- Branch: `{config['branch']}` (base `{short(config['base_commit'])}`)",
         f"- Metric: `{name}` ({config['metric']['direction']} is better): baseline {fmt(state.baseline['metric'])} -> best {fmt(state.best_metric)} ({pct(state.best_metric, state.baseline['metric'])})",
-        f"- Trials: {len(state.trials)} (" + ", ".join(f"{v} {k}" for k, v in counts.items() if v) + ")",
+        f"- Trials: {len(state.trials)} (" + format_counts(state.counts()) + ")",
         f"- Measure: `{config['measure']}`" + (f"; checks: `{config['checks']}`" if config.get("checks") else ""),
         "",
         "## Kept changes",

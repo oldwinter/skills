@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -77,10 +78,15 @@ class Check:
 
 def run_command(argv: list[str], root: Path, timeout: int, env: dict[str, str]) -> Result:
     # Raw CLI responses can contain credentials. Never forward them to a report.
+    exec_argv = list(argv)
+    if exec_argv:
+        resolved = shutil.which(exec_argv[0], path=env.get("PATH"))
+        if resolved:
+            exec_argv[0] = resolved
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         try:
             result = subprocess.run(
-                argv, cwd=root, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                exec_argv, cwd=root, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                 timeout=timeout, env=env, check=False,
             )
         except subprocess.TimeoutExpired:
@@ -148,7 +154,6 @@ class Probes:
     def __init__(self, root: Path, options, runner=run_command):
         self.root = root
         self.config = ProbeConfig.from_options(options)
-        self.options = options
         self.runner = runner
         self.cache: dict[tuple[str, ...], Result] = {}
         self.env = dict(os.environ)

@@ -13,9 +13,7 @@ Standard library only; Windows and POSIX.
 from __future__ import annotations
 
 import argparse
-import copy
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -24,12 +22,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import lockfile  # noqa: E402  (sibling module, resolved above)
+import lockfile  # noqa: E402
+import loop_common  # noqa: E402
 
-EXIT_OK = 0
-EXIT_FAIL = 1
-EXIT_USAGE = 2
-EXIT_STATE = 3
+EXIT_OK = loop_common.EXIT_OK
+EXIT_FAIL = loop_common.EXIT_FAIL
+EXIT_USAGE = loop_common.EXIT_USAGE
+EXIT_STATE = loop_common.EXIT_STATE
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 SUITE_ROOT = SKILL_ROOT.parent
@@ -42,47 +41,19 @@ LOOP_SKILL_DIRS = {
     "watch-social": "loop-watch-social",
     "nightly-review": "loop-nightly-review",
 }
-LOOP_DEFAULTS: dict[str, dict] = {
-    "triage-github": {"interval": "30m", "enabled": True},
-    "watch-social": {"interval": "60m", "enabled": False, "sources": ["x", "discord", "reddit"]},
-    "nightly-review": {"interval": "24h", "enabled": True},
-}
+LOOP_DEFAULTS = loop_common.LOOP_DEFAULTS
+CONFIG_TEMPLATE = loop_common.CONFIG_TEMPLATE
 SEND_CHECK_CRON = "4-59/5 * * * *"
-
-CONFIG_TEMPLATE: dict = {
-    "version": 1,
-    "project": None,
-    "repo": None,
-    "defaultBranch": None,
-    "stateDir": None,
-    "lessonsPath": "LESSONS.md",
-    "rulesPath": ".agents/rules/acceptance.md",
-    "agentsPath": "AGENTS.md",
-    "verifyDoc": None,
-    "worktreeCmd": None,
-    "checks": [],
-    "trustedLogins": ["coderabbitai[bot]"],
-    "windowDays": 3,
-    "desk": {"kind": "files"},
-    "loops": {},
-}
 
 TEMPLATE_FILES = {
     "lessonsPath": "LESSONS.md",
     "rulesPath": "acceptance.md",
 }
 
-
-class UsageError(Exception):
-    """Bad arguments or an unusable repository (exit code 2)."""
-
-
-def default_state_dir(project: str) -> str:
-    return f"~/.local/state/{project}-loops"
-
-
-def expand_state_dir(value: str) -> Path:
-    return Path(os.path.expanduser(str(value)))
+UsageError = loop_common.LoopUsageError
+default_state_dir = loop_common.default_state_dir
+expand_state_dir = loop_common.expand_state_dir
+config_path = loop_common.config_path
 
 
 # --------------------------------------------------------------------------
@@ -119,6 +90,8 @@ def parse_remote(url: str) -> str | None:
     text = url.strip().rstrip("/")
     if re.match(r"^[A-Za-z]:[/\\]", text):
         return None  # Windows drive path, not an scp remote
+    if text.startswith(("/", "./", "../", "~")):
+        return None  # local POSIX path, not an owner/name slug
     if text.endswith(".git"):
         text = text[: -len(".git")].rstrip("/")
     if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", text):
@@ -132,10 +105,9 @@ def parse_remote(url: str) -> str | None:
         if len(parts) < 2:
             return None
         return f"{parts[-2]}/{parts[-1]}"
-    parts = [part for part in text.split("/") if part]
-    if len(parts) != 2:
-        return None
-    return f"{parts[0]}/{parts[1]}"
+    if loop_common.REPO_NAME_RE.fullmatch(text):
+        return text
+    return None
 
 
 def current_branch(repo_root: Path) -> str | None:
@@ -150,30 +122,13 @@ def current_branch(repo_root: Path) -> str | None:
 # --------------------------------------------------------------------------
 
 
-def config_path(repo_root: Path) -> Path:
-    return Path(repo_root) / ".loop" / "config.json"
-
-
 def load_config(repo_root: Path) -> dict | None:
     payload = lockfile.read_json(config_path(repo_root))
     return payload if isinstance(payload, dict) else None
 
 
 def build_config(existing: dict | None, args: argparse.Namespace, repo_root: Path) -> dict:
-    config = copy.deepcopy(CONFIG_TEMPLATE)
-    config["loops"] = {name: copy.deepcopy(values) for name, values in LOOP_DEFAULTS.items()}
-    if existing:
-        for key, value in existing.items():
-            config[key] = copy.deepcopy(value)
-        loops = existing.get("loops")
-        if isinstance(loops, dict):
-            merged = {name: copy.deepcopy(values) for name, values in LOOP_DEFAULTS.items()}
-            for name, values in loops.items():
-                if isinstance(values, dict) and isinstance(merged.get(name), dict):
-                    merged[name].update(copy.deepcopy(values))
-                else:
-                    merged[name] = copy.deepcopy(values)
-            config["loops"] = merged
+    config = loop_common.apply_config_defaults(existing or {})
 
     detected = remote_repo(repo_root)
     if args.repo:
@@ -203,33 +158,12 @@ def build_config(existing: dict | None, args: argparse.Namespace, repo_root: Pat
         value = getattr(args, flag, None)
         if value:
             config[key] = value
-    if not config.get("lessonsPath"):
-        config["lessonsPath"] = CONFIG_TEMPLATE["lessonsPath"]
-    if not config.get("rulesPath"):
-        config["rulesPath"] = CONFIG_TEMPLATE["rulesPath"]
-    if not config.get("agentsPath"):
-        config["agentsPath"] = CONFIG_TEMPLATE["agentsPath"]
-    if not isinstance(config.get("desk"), dict) or not config["desk"].get("kind"):
-        config["desk"] = {"kind": "files"}
-    if not isinstance(config.get("checks"), list):
-        config["checks"] = []
-    if not isinstance(config.get("trustedLogins"), list):
-        config["trustedLogins"] = list(CONFIG_TEMPLATE["trustedLogins"])
-    try:
-        window = int(config.get("windowDays") or 3)
-        config["windowDays"] = window if window >= 1 else 3
-    except (TypeError, ValueError):
-        config["windowDays"] = 3
-    try:
-        config["version"] = int(config.get("version") or 1)
-    except (TypeError, ValueError):
-        config["version"] = 1
-    return config
+    return loop_common.apply_config_defaults(config)
 
 
 def resolve_config(config: dict, repo_root: Path) -> dict:
-    """Return a copy of config with defaults, git remote, and ~ in stateDir resolved."""
-    resolved = copy.deepcopy(config)
+    """Return a copy of config with all schema defaults, git remote, and stateDir resolved."""
+    resolved = loop_common.apply_config_defaults(config)
     if not resolved.get("repo"):
         detected = remote_repo(repo_root)
         if detected:
@@ -241,7 +175,7 @@ def resolve_config(config: dict, repo_root: Path) -> dict:
     if not resolved.get("defaultBranch"):
         resolved["defaultBranch"] = current_branch(repo_root) or "main"
     raw_state = resolved.get("stateDir") or default_state_dir(str(resolved["project"]))
-    resolved["stateDir"] = str(expand_state_dir(str(raw_state)))
+    resolved["stateDir"] = str(expand_state_dir(str(raw_state), base_dir=repo_root))
     return resolved
 
 
@@ -292,9 +226,9 @@ def template_text(name: str, config: dict, templates_dir: Path | None = None) ->
     directory = Path(templates_dir) if templates_dir else TEMPLATES_DIR
     path = directory / name
     try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError as error:
-        raise UsageError(f"missing template {path}: {error}") from error
+        raw = loop_common.read_text_strict(path)
+    except loop_common.LoopFileError as error:
+        raise UsageError(f"missing or unreadable template {error}") from error
     return render_template(raw, config)
 
 
@@ -305,7 +239,10 @@ def update_agents_block(repo_root: Path, config: dict, templates_dir: Path | Non
     path = Path(repo_root) / str(config.get("agentsPath") or "AGENTS.md")
     existing = ""
     if path.exists():
-        existing = path.read_text(encoding="utf-8-sig")
+        try:
+            existing = loop_common.read_text_strict(path)
+        except loop_common.LoopFileError as error:
+            raise UsageError(f"cannot read {error}") from error
     pattern = re.compile(
         re.escape(BLOCK_BEGIN) + r".*?" + re.escape(BLOCK_END),
         re.DOTALL,
@@ -373,7 +310,7 @@ def gh_login(runner=None) -> tuple[bool, str]:
         return False, "gh is not on PATH"
     code, stdout, stderr = active_runner(["auth", "status"])
     text = (stdout or "") + (stderr or "")
-    match = re.search(r"Logged in to [^\s]+ account ([^\s(]+)", text)
+    match = re.search(r"Logged in to [^\s]+ (?:account|as) ([^\s(]+)", text)
     if code == 0 and match:
         return True, f"logged in as {match.group(1)}"
     if match:
@@ -393,17 +330,13 @@ def check_state_writable(state_dir: Path) -> tuple[bool, str]:
 
 
 def check_desk_renders(state_dir: Path) -> tuple[bool, str]:
-    """Render an empty desk through the real renderer, into a throwaway file.
-
-    The probe must not touch ``desk/index.html``: a doctor run would otherwise
-    replace the page the maintainer is reading with an empty one.
-    """
-    import desk as desk_cli  # sibling module; imported here to keep loopkit importable alone
+    """Render an empty desk through the real renderer, into a throwaway file."""
+    import desk as desk_cli  # sibling module
 
     desk = state_dir / "desk"
-    desk.mkdir(parents=True, exist_ok=True)
     probe = desk / ".loopkit-render-probe.html"
     try:
+        desk.mkdir(parents=True, exist_ok=True)
         lockfile.write_text(probe, desk_cli.render_page([]))
         if not probe.is_file():
             return False, f"{probe} was not written"
@@ -425,6 +358,136 @@ def _is_inside(child: Path, parent: Path) -> bool:
         return False
 
 
+def _has_valid_agents_block(text: str) -> bool:
+    begin = text.find(BLOCK_BEGIN)
+    if begin == -1:
+        return False
+    end = text.find(BLOCK_END, begin + len(BLOCK_BEGIN))
+    return end != -1
+
+
+def _check_gh_rows(github_enabled: bool, runner) -> list[dict]:
+    rows: list[dict] = []
+    have_gh, gh_detail = gh_version(runner)
+    if have_gh:
+        rows.append(make_check("gh", "PASS", gh_detail))
+        ok, detail = gh_login(runner)
+        rows.append(make_check("gh auth", "PASS" if ok else ("FAIL" if github_enabled else "WARN"), detail))
+    else:
+        status = "FAIL" if github_enabled else "SKIP"
+        detail = gh_detail if github_enabled else f"{gh_detail}; the github loop is disabled"
+        rows.append(make_check("gh", status, detail))
+        rows.append(make_check("gh auth", "SKIP", "no gh on PATH"))
+    return rows
+
+
+def _check_repo_and_state_rows(repo_root: Path, config: dict | None) -> list[dict]:
+    rows: list[dict] = []
+    if config is None:
+        rows.append(
+            make_check(
+                "config",
+                "FAIL",
+                f"{config_path(repo_root)} is missing or not valid JSON: run loopkit.py init",
+            )
+        )
+    else:
+        rows.append(make_check("config", "PASS", f"{config_path(repo_root)} parses"))
+
+    detected = remote_repo(repo_root)
+    configured = str((config or {}).get("repo") or "")
+    if not detected:
+        rows.append(
+            make_check(
+                "repo",
+                "SKIP" if not configured else "WARN",
+                "no origin remote to compare against" if not configured else f"no origin remote; config says {configured}",
+            )
+        )
+    elif not configured:
+        rows.append(make_check("repo", "FAIL", f"config has no repo; origin is {detected}"))
+    elif detected.lower() != configured.lower():
+        rows.append(make_check("repo", "WARN", f"config {configured} != origin {detected}"))
+    else:
+        rows.append(make_check("repo", "PASS", f"{configured} matches origin"))
+
+    if config is None:
+        rows.append(make_check("state dir", "SKIP", "no config to name the state dir"))
+        rows.append(make_check("desk renders", "SKIP", "no config to name the desk"))
+        return rows
+
+    state_dir = expand_state_dir(str(resolve_config(config, repo_root)["stateDir"]), base_dir=repo_root)
+    if _is_inside(state_dir, repo_root):
+        rows.append(make_check("state dir", "FAIL", f"{state_dir} must live outside {repo_root}"))
+        rows.append(make_check("desk renders", "SKIP", "state dir is inside the repository"))
+    else:
+        ok, detail = check_state_writable(state_dir)
+        rows.append(make_check("state dir", "PASS" if ok else "FAIL", detail))
+        if ok:
+            ok_render, detail_render = check_desk_renders(state_dir)
+            rows.append(make_check("desk renders", "PASS" if ok_render else "FAIL", detail_render))
+        else:
+            rows.append(make_check("desk renders", "SKIP", "state dir is not writable"))
+    return rows
+
+
+def _check_repo_files_rows(repo_root: Path, config: dict | None) -> list[dict]:
+    rows: list[dict] = []
+    for key, label in (("lessonsPath", "lessons file"), ("rulesPath", "rules file")):
+        relative = (config or {}).get(key)
+        if not relative:
+            rows.append(make_check(label, "FAIL", f"config has no {key}"))
+            continue
+        target = Path(repo_root) / str(relative)
+        if target.is_file():
+            rows.append(make_check(label, "PASS", str(target)))
+        else:
+            rows.append(make_check(label, "FAIL", f"{target} is missing: run loopkit.py init"))
+
+    agents_path = Path(repo_root) / str((config or {}).get("agentsPath") or "AGENTS.md")
+    if not agents_path.is_file():
+        rows.append(make_check("AGENTS.md block", "FAIL", f"{agents_path} is missing"))
+    else:
+        try:
+            text = loop_common.read_text_strict(agents_path)
+        except loop_common.LoopFileError as error:
+            rows.append(make_check("AGENTS.md block", "FAIL", f"{agents_path} is unreadable: {error}"))
+        else:
+            if _has_valid_agents_block(text):
+                rows.append(make_check("AGENTS.md block", "PASS", f"{agents_path} carries the loop-kit block"))
+            else:
+                rows.append(make_check("AGENTS.md block", "FAIL", f"{agents_path} has no loop-kit block: run loopkit.py init"))
+    return rows
+
+
+def _check_suite_rows(loops: dict, github_enabled: bool, suite_root: Path) -> list[dict]:
+    rows: list[dict] = []
+    for name, values in loops.items():
+        if not isinstance(values, dict) or not values.get("enabled"):
+            continue
+        skill_dir_name = LOOP_SKILL_DIRS.get(name, f"loop-{name}")
+        directory = suite_root / skill_dir_name
+        if (directory / "SKILL.md").is_file():
+            rows.append(make_check(f"skill {name}", "PASS", str(directory)))
+        else:
+            rows.append(
+                make_check(
+                    f"skill {name}",
+                    "FAIL",
+                    f"{directory} is missing: {install_command([skill_dir_name])}",
+                )
+            )
+    if github_enabled:
+        watcher = suite_root / LOOP_SKILL_DIRS["triage-github"] / "scripts" / "watch-prs.py"
+        if watcher.is_file():
+            rows.append(make_check("watcher", "PASS", str(watcher)))
+        else:
+            rows.append(make_check("watcher", "FAIL", f"{watcher} is missing"))
+    else:
+        rows.append(make_check("watcher", "SKIP", "the github loop is disabled"))
+    return rows
+
+
 def collect_checks(
     repo_root: Path,
     config: dict | None,
@@ -433,7 +496,6 @@ def collect_checks(
 ) -> list[dict]:
     """Check the install."""
     checks: list[dict] = []
-
     version = sys.version_info
     if version >= (3, 9):
         checks.append(make_check("python", "PASS", f"{version.major}.{version.minor}.{version.micro}"))
@@ -442,120 +504,13 @@ def collect_checks(
 
     loops = config.get("loops") if isinstance(config, dict) else {}
     loops = loops if isinstance(loops, dict) else {}
-    github_enabled = bool((loops.get("triage-github") or {}).get("enabled"))
+    triage_cfg = loops.get("triage-github")
+    github_enabled = bool(triage_cfg.get("enabled")) if isinstance(triage_cfg, dict) else False
 
-    have_gh, gh_detail = gh_version(runner)
-    if have_gh:
-        checks.append(make_check("gh", "PASS", gh_detail))
-    elif github_enabled:
-        checks.append(make_check("gh", "FAIL", gh_detail))
-    else:
-        checks.append(make_check("gh", "SKIP", f"{gh_detail}; the github loop is disabled"))
-
-    if have_gh:
-        ok, detail = gh_login(runner)
-        checks.append(make_check("gh auth", "PASS" if ok else ("FAIL" if github_enabled else "WARN"), detail))
-    else:
-        checks.append(make_check("gh auth", "SKIP", "no gh on PATH"))
-
-    if config is None:
-        checks.append(
-            make_check(
-                "config",
-                "FAIL",
-                f"{config_path(repo_root)} is missing or not valid JSON: run loopkit.py init",
-            )
-        )
-    else:
-        checks.append(make_check("config", "PASS", f"{config_path(repo_root)} parses"))
-
-    detected = remote_repo(repo_root)
-    configured = str((config or {}).get("repo") or "")
-    if not detected:
-        checks.append(
-            make_check(
-                "repo",
-                "SKIP" if not configured else "WARN",
-                "no origin remote to compare against" if not configured else f"no origin remote; config says {configured}",
-            )
-        )
-    elif not configured:
-        checks.append(make_check("repo", "FAIL", f"config has no repo; origin is {detected}"))
-    elif detected.lower() != configured.lower():
-        checks.append(make_check("repo", "WARN", f"config {configured} != origin {detected}"))
-    else:
-        checks.append(make_check("repo", "PASS", f"{configured} matches origin"))
-
-    resolved_state = resolve_config(config, repo_root)["stateDir"] if config is not None else default_state_dir(repo_root.name)
-    state_dir = expand_state_dir(str(resolved_state))
-    state_inside_repo = config is not None and _is_inside(state_dir, repo_root)
-    if config is None:
-        checks.append(make_check("state dir", "SKIP", "no config to name the state dir"))
-    elif state_inside_repo:
-        checks.append(make_check("state dir", "FAIL", f"{state_dir} must live outside {repo_root}"))
-    else:
-        ok, detail = check_state_writable(state_dir)
-        checks.append(make_check("state dir", "PASS" if ok else "FAIL", detail))
-
-    if config is None:
-        checks.append(make_check("desk renders", "SKIP", "no config to name the desk"))
-    elif state_inside_repo:
-        checks.append(make_check("desk renders", "SKIP", "state dir is inside the repository"))
-    else:
-        ok, detail = check_desk_renders(state_dir)
-        checks.append(make_check("desk renders", "PASS" if ok else "FAIL", detail))
-
-    for key, label in (("lessonsPath", "lessons file"), ("rulesPath", "rules file")):
-        relative = (config or {}).get(key)
-        if not relative:
-            checks.append(make_check(label, "FAIL", f"config has no {key}"))
-            continue
-        target = Path(repo_root) / str(relative)
-        if target.is_file():
-            checks.append(make_check(label, "PASS", str(target)))
-        else:
-            checks.append(make_check(label, "FAIL", f"{target} is missing: run loopkit.py init"))
-
-    agents_path = Path(repo_root) / str((config or {}).get("agentsPath") or "AGENTS.md")
-    if not agents_path.is_file():
-        checks.append(make_check("AGENTS.md block", "FAIL", f"{agents_path} is missing"))
-    else:
-        try:
-            text = agents_path.read_text(encoding="utf-8-sig")
-        except (OSError, UnicodeError) as error:
-            checks.append(make_check("AGENTS.md block", "FAIL", f"{agents_path} is unreadable: {error}"))
-        else:
-            if BLOCK_BEGIN in text and BLOCK_END in text:
-                checks.append(make_check("AGENTS.md block", "PASS", f"{agents_path} carries the loop-kit block"))
-            else:
-                checks.append(make_check("AGENTS.md block", "FAIL", f"{agents_path} has no loop-kit block: run loopkit.py init"))
-
-    suite_root = Path(suite_root) if suite_root else SUITE_ROOT
-    for name, values in loops.items():
-        if not isinstance(values, dict) or not values.get("enabled"):
-            continue
-        skill_dir_name = LOOP_SKILL_DIRS.get(name, f"loop-{name}")
-        directory = suite_root / skill_dir_name
-        if (directory / "SKILL.md").is_file():
-            checks.append(make_check(f"skill {name}", "PASS", str(directory)))
-        else:
-            checks.append(
-                make_check(
-                    f"skill {name}",
-                    "FAIL",
-                    f"{directory} is missing: {install_command([skill_dir_name])}",
-                )
-            )
-
-    if github_enabled:
-        watcher = suite_root / LOOP_SKILL_DIRS["triage-github"] / "scripts" / "watch-prs.py"
-        if watcher.is_file():
-            checks.append(make_check("watcher", "PASS", str(watcher)))
-        else:
-            checks.append(make_check("watcher", "FAIL", f"{watcher} is missing"))
-    else:
-        checks.append(make_check("watcher", "SKIP", "the github loop is disabled"))
-
+    checks.extend(_check_gh_rows(github_enabled, runner))
+    checks.extend(_check_repo_and_state_rows(repo_root, config))
+    checks.extend(_check_repo_files_rows(repo_root, config))
+    checks.extend(_check_suite_rows(loops, github_enabled, Path(suite_root) if suite_root else SUITE_ROOT))
     return checks
 
 
@@ -585,16 +540,24 @@ def cron_for_interval(interval: str) -> str:
     if unit == "m":
         if value < 60:
             return f"*/{value} * * * *"
+        if value == 60:
+            return "0 * * * *"
         if value % 60 == 0 and value // 60 < 24:
             return f"0 */{value // 60} * * *"
         return f"# non-cron interval {interval!r}: schedule this loop by hand"
     if unit == "h":
+        if value == 1:
+            return "0 * * * *"
         if value < 24:
             return f"0 */{value} * * *"
         if value == 24:
             return "0 3 * * *"
         return f"# non-cron interval {interval!r}: schedule this loop by hand"
-    return "0 3 * * *" if value == 1 else f"0 3 */{value} * *"
+    if value == 1:
+        return "0 3 * * *"
+    if value <= 31:
+        return f"0 3 */{value} * *"
+    return f"# non-cron interval {interval!r}: schedule this loop by hand"
 
 
 def scheduler_lines(config: dict) -> list[str]:
@@ -651,9 +614,14 @@ def cmd_init(args: argparse.Namespace) -> int:
     if config_path(repo_root).exists() and existing is None and not args.force:
         raise UsageError(f"{config_path(repo_root)} exists but is not valid JSON: fix it or pass --force")
     config = build_config(existing, args, repo_root)
+    state_dir = expand_state_dir(str(config["stateDir"]), base_dir=repo_root)
+    if _is_inside(state_dir, repo_root):
+        raise UsageError(
+            f"state directory {state_dir} must live outside repository {repo_root}; "
+            "pass an external --state-dir"
+        )
     lockfile.write_json(config_path(repo_root), config)
     print(f"config   {config_path(repo_root)}")
-    state_dir = expand_state_dir(str(config["stateDir"]))
     for created in create_state(state_dir):
         print(f"state    {created}")
     templates_dir = Path(args.templates) if args.templates else None
@@ -697,24 +665,40 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return worst(checks)
 
 
-def cmd_status(args: argparse.Namespace) -> int:
-    repo_root = Path(args.repo_root).resolve()
-    config = load_config(repo_root)
-    if config is None:
+def _require_config(repo_root: Path) -> dict:
+    try:
+        found = loop_common.find_config(repo_root, walk_parents=False)
+    except loop_common.LoopFileError as error:
+        raise UsageError(f"invalid .loop/config.json: {error}") from error
+    if found is None:
         raise UsageError(f"{config_path(repo_root)} is missing: run loopkit.py init")
+    return found[1]
+
+
+def cmd_status(args: argparse.Namespace) -> int:
+    import desk as desk_cli  # sibling module
+
+    repo_root = Path(args.repo_root).resolve()
+    config = _require_config(repo_root)
     resolved = resolve_config(config, repo_root)
-    state_dir = expand_state_dir(str(resolved["stateDir"]))
+    state_dir = expand_state_dir(str(resolved["stateDir"]), base_dir=repo_root)
     desk = state_dir / "desk"
     cards: dict[str, int] = {}
-    for path in sorted(desk.glob("*.json")) if desk.is_dir() else []:
-        payload = lockfile.read_json(path)
-        if isinstance(payload, dict):
-            status = str(payload.get("status") or "unknown")
-            cards[status] = cards.get(status, 0) + 1
-    locks = []
+    for card in desk_cli.read_cards(desk):
+        status = str(card.get("status") or "unknown")
+        cards[status] = cards.get(status, 0) + 1
+
     loops = resolved.get("loops") if isinstance(resolved.get("loops"), dict) else {}
-    for name in loops:
-        locks.append(lockfile.lock_state(state_dir, str(name)))
+    lock_names: list[str] = [str(name) for name in loops]
+    seen_names = set(lock_names)
+    if state_dir.is_dir():
+        for path in sorted(state_dir.glob(f"tick-*{lockfile.LOCK_SUFFIX}")):
+            stem = path.name[len("tick-") : -len(lockfile.LOCK_SUFFIX)]
+            if stem and stem not in seen_names:
+                seen_names.add(stem)
+                lock_names.append(stem)
+
+    locks = [lockfile.lock_state(state_dir, name) for name in lock_names]
     report = {
         "project": resolved.get("project"),
         "repo": resolved.get("repo"),
@@ -756,20 +740,30 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_config(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
-    config = load_config(repo_root)
-    if config is None:
-        raise UsageError(f"{config_path(repo_root)} is missing: run loopkit.py init")
+    config = _require_config(repo_root)
     resolved = resolve_config(config, repo_root)
     print(json.dumps(resolved, indent=2, sort_keys=True))
     return EXIT_OK
 
 
 def cmd_lock(args: argparse.Namespace) -> int:
+    if args.stale_seconds < 0:
+        raise UsageError(f"--stale-seconds must be >= 0 (got {args.stale_seconds})")
     repo_root = Path(args.repo_root).resolve()
-    config = load_config(repo_root)
-    resolved_state = resolve_config(config, repo_root)["stateDir"] if config is not None else default_state_dir(repo_root.name)
-    state_dir = expand_state_dir(str(resolved_state))
+    try:
+        state_dir = loop_common.resolve_state_dir(args.state, repo_root, walk_parents=False)
+    except loop_common.LoopFileError as error:
+        raise UsageError(f"invalid .loop/config.json: {error}") from error
+    if state_dir is None:
+        raise UsageError(
+            f"no state directory for lock: run loopkit.py init in {repo_root}, pass --state, or set LOOP_STATE"
+        )
     name = args.name
+    try:
+        lockfile.lock_path(state_dir, name)
+    except ValueError as error:
+        raise UsageError(str(error)) from error
+
     if args.action == "acquire":
         result = lockfile.acquire(state_dir, name, stale_seconds=args.stale_seconds)
         if args.json:
@@ -795,7 +789,7 @@ def cmd_lock(args: argparse.Namespace) -> int:
             print(f"acquired lock {name}")
         return EXIT_OK
     if args.action == "release":
-        result = lockfile.release(state_dir, name)
+        result = lockfile.release(state_dir, name, token=args.token)
         if args.json:
             print(json.dumps(result, indent=2, sort_keys=True, default=str))
             return EXIT_OK if result["ok"] else EXIT_STATE
@@ -866,7 +860,9 @@ def build_parser() -> argparse.ArgumentParser:
     lock = sub.add_parser("lock", help="tick lock")
     lock.add_argument("action", choices=("acquire", "release", "status"))
     lock.add_argument("--name", required=True, help="loop name")
+    lock.add_argument("--state", default=None, help="state directory override (default: config stateDir, else $LOOP_STATE)")
     lock.add_argument("--stale-seconds", type=int, default=lockfile.DEFAULT_STALE_SECONDS)
+    lock.add_argument("--token", default=None, help="ownership token for release")
     lock.add_argument("--json", action="store_true")
     lock.set_defaults(func=cmd_lock)
 

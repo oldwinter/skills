@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import os
 import re
 import shlex
@@ -10,13 +9,21 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
-from autoresearch_lib.common import ARError, PRESETS, SKILL_DIR, fmt, require_positive
+from autoresearch_lib.common import (
+    ARError,
+    LockContentionError,
+    PRESETS,
+    SKILL_DIR,
+    fmt,
+    require_positive,
+)
+from autoresearch_lib.engine import run_trial
 from autoresearch_lib.git_ops import branch_name, head_sha, revert_to, snapshot, tree_of
 from autoresearch_lib.report import progress_line
-from autoresearch_lib.runner import kill_tree
-from autoresearch_lib.state import Lock, effective, load, replay
+from autoresearch_lib.runner import kill_tree, pending_trial_pid, popen_group_kwargs, wait_trial
+from autoresearch_lib.state import Lock, effective, load_session, replay
 
 WORKER_NUM_RE = re.compile(r"^worker-(\d+)\.")
 
@@ -54,34 +61,44 @@ def _next_worker_number(relay_dir: Path) -> int:
     return highest + 1
 
 
-def worker_command(args: argparse.Namespace) -> Tuple[Any, bool]:
+def worker_command(agent: str, agent_cmd: Optional[str], model: Optional[str]) -> Tuple[Any, bool]:
     """Returns (command, shell). Prompt goes to stdin unless the template names {prompt} or {prompt_file}."""
-    if args.agent_cmd:
-        return args.agent_cmd, True
-    preset = PRESETS.get(args.agent)
+    if agent_cmd:
+        return agent_cmd, True
+    preset = PRESETS.get(agent)
     if preset is None:
-        raise ARError(f"unknown --agent {args.agent!r}; choose {', '.join(PRESETS)} or pass --agent-cmd")
+        raise ARError(f"unknown --agent {agent!r}; choose {', '.join(PRESETS)} or pass --agent-cmd")
     argv = list(preset["argv"])
-    if args.model:
-        argv += preset["model"] + [args.model]
+    if model:
+        argv += preset["model"] + [model]
     argv += preset.get("tail", [])
     if shutil.which(argv[0]) is None:
         raise ARError(f"{argv[0]} is not on PATH; install it or pass --agent-cmd")
     return argv, False
 
 
-def run_relay(args: argparse.Namespace, run_trial: Callable[[argparse.Namespace], int]) -> int:
-    require_positive(args.trials_per_worker, "--trials-per-worker")
-    require_positive(args.max_workers, "--max-workers")
-    require_positive(args.worker_timeout, "--worker-timeout")
+def run_relay(
+    *,
+    repo_arg: Optional[str] = None,
+    agent: str = "claude",
+    agent_cmd: Optional[str] = None,
+    model: Optional[str] = None,
+    trials_per_worker: int = 5,
+    max_workers: int = 100,
+    worker_timeout: float = 3600.0,
+    prompt_extra: Optional[str] = None,
+) -> int:
+    require_positive(trials_per_worker, "--trials-per-worker")
+    require_positive(max_workers, "--max-workers")
+    require_positive(worker_timeout, "--worker-timeout")
 
-    repo, session, state = load(args, ensure_exclude=True)
-    command, shell = worker_command(args)
+    repo, session, state = load_session(repo_arg, ensure_exclude=True)
+    command, shell = worker_command(agent, agent_cmd, model)
     session.relay.mkdir(parents=True, exist_ok=True)
     idle = 0
     with Lock(session.dir / "relay.lock"):
         start_num = _next_worker_number(session.relay)
-        for offset in range(args.max_workers):
+        for offset in range(max_workers):
             worker = start_num + offset
             state = replay(session.read())
             status, reason = effective(state, session)
@@ -108,8 +125,8 @@ def run_relay(args: argparse.Namespace, run_trial: Callable[[argparse.Namespace]
                 skill=SKILL_DIR / "SKILL.md",
                 program=session.program,
                 ideas=session.ideas,
-                per_worker=args.trials_per_worker,
-                extra=(args.prompt_extra + "\n") if args.prompt_extra else "",
+                per_worker=trials_per_worker,
+                extra=(prompt_extra + "\n") if prompt_extra else "",
             )
             stem = session.relay / f"worker-{worker:03d}"
             prompt_file = stem.with_suffix(".prompt.md")
@@ -117,10 +134,16 @@ def run_relay(args: argparse.Namespace, run_trial: Callable[[argparse.Namespace]
             argv: Any = command
             stdin_text: Optional[str] = prompt
             if shell:
+                has_prompt_arg = "{prompt}" in command
+                has_prompt_file = "{prompt_file}" in command
+                if has_prompt_arg and os.name == "nt":
+                    raise ARError(
+                        "on Windows, cmd.exe cannot safely pass multiline {prompt} arguments; use {prompt_file} or stdin"
+                    )
                 argv = command.replace("{prompt_file}", _shell_quote(str(prompt_file))).replace(
                     "{prompt}", _shell_quote(prompt)
                 )
-                if "{prompt" in command:
+                if has_prompt_arg or has_prompt_file:
                     stdin_text = None
             print(f"relay: worker {worker} starting ({'custom command' if shell else ' '.join(command)})", flush=True)
             started = time.monotonic()
@@ -132,22 +155,44 @@ def run_relay(args: argparse.Namespace, run_trial: Callable[[argparse.Namespace]
                 "text": True,
                 "encoding": "utf-8",
                 "errors": "replace",
+                **popen_group_kwargs(),
             }
-            if os.name == "nt":
-                popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-            else:
-                popen_kwargs["start_new_session"] = True
             with stem.with_suffix(".log").open("w", encoding="utf-8") as log:
                 proc = subprocess.Popen(argv, stdout=log, **popen_kwargs)
                 try:
-                    proc.communicate(input=stdin_text, timeout=args.worker_timeout)
+                    proc.communicate(input=stdin_text, timeout=worker_timeout)
                 except subprocess.TimeoutExpired:
                     kill_tree(proc)
-                    print(f"relay: worker {worker} hit the {args.worker_timeout}s worker timeout", flush=True)
+                    if proc.stdin is not None:
+                        try:
+                            proc.stdin.close()
+                        except OSError:
+                            pass
+                    print(f"relay: worker {worker} hit the {worker_timeout}s worker timeout", flush=True)
                 except KeyboardInterrupt:
                     kill_tree(proc)
                     print("relay: interrupted")
                     return 130
+
+            # If the worker launched `trial --detach` and exited, wait for it before
+            # inspecting leftovers so relay never wipes the tree out from under it.
+            detached_pid = pending_trial_pid(session)
+            if detached_pid is not None:
+                print(f"relay: worker {worker} left detached trial (pid {detached_pid}) running; waiting", flush=True)
+                measure_budget = float(state.config.get("timeout") or 600) * max(1, int(state.config.get("runs") or 1))
+                checks_budget = (
+                    float(state.config.get("checks_timeout") or state.config.get("timeout") or 600)
+                    if state.config.get("checks")
+                    else 0.0
+                )
+                wait_trial(session, timeout=measure_budget + checks_budget + 60.0)
+                if pending_trial_pid(session) is not None:
+                    print(
+                        f"relay: detached trial (pid {detached_pid}) is still running; stopping relay without reverting",
+                        flush=True,
+                    )
+                    return 1
+
             state = replay(session.read())
             assert state.config is not None
             if branch_name(repo) != state.config["branch"]:
@@ -160,17 +205,14 @@ def run_relay(args: argparse.Namespace, run_trial: Callable[[argparse.Namespace]
             if leftover:
                 if effective(state, session)[0] == "active":
                     print(f"relay: worker {worker} left unevaluated changes; evaluating them", flush=True)
-                    leftover_args = argparse.Namespace(
-                        repo=str(repo),
-                        description=f"relay worker {worker}: changes left without a trial",
-                        hypothesis=None,
-                        asi=None,
-                        simplification=False,
-                        revisits=None,
-                        detach=False,
-                    )
                     try:
-                        run_trial(leftover_args)
+                        run_trial(
+                            repo_arg=str(repo),
+                            description=f"relay worker {worker}: changes left without a trial",
+                        )
+                    except LockContentionError as exc:
+                        print(f"relay: {exc}; stopping without reverting working tree", flush=True)
+                        return 1
                     except ARError as exc:
                         print(f"relay: could not evaluate leftovers ({exc}); reverting to the best commit")
                         revert_to(repo, state.best_commit)

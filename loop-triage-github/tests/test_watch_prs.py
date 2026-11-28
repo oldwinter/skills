@@ -333,11 +333,13 @@ class WatchPrsTest(unittest.TestCase):
         self.watch()
         self.install(self.base_routes())
         self.run_once()
-        self.install(
+        fake = self.install(
             self.base_routes(**{f"{PR}/commits": commits((OWNER, HEAD), ("driveby", "deadbeef1234"))})
         )
         _, lines = self.run_once()
         self.assertEqual(lines, ["FOREIGN_COMMIT acme/app#1 deadbeef1 by driveby"])
+        # Trust boundary: after FOREIGN_COMMIT, stop querying checks/reviews/comments on that PR
+        self.assertEqual(fake.paths(), [PR, f"{PR}/commits"])
 
     def test_closed_merged(self) -> None:
         self.watch()
@@ -570,13 +572,73 @@ class WatchPrsTest(unittest.TestCase):
                 os.environ["WATCH_TRUSTED_LOGINS"] = prev
 
     def test_malformed_watch_entries_report_watch_error_without_calling_gh(self) -> None:
-        (self.state / "watch.json").write_text(json.dumps([123, {"repo": None, "number": 1}]), encoding="utf-8")
+        (self.state / "watch.json").write_text(
+            json.dumps([123, {"repo": None, "number": 1}, {"repo": "bad/repo/extra", "number": 1}]),
+            encoding="utf-8",
+        )
         fake = self.install(self.base_routes())
         code, lines = self.run_once()
         self.assertEqual(code, 0)
-        self.assertEqual(len(lines), 2)
+        self.assertEqual(len(lines), 3)
         self.assertTrue(all(line.startswith("WATCH_ERROR") for line in lines))
         self.assertEqual(fake.paths(), [])
+
+    def test_wrong_shaped_seen_file_names_watch_seen_json(self) -> None:
+        self.watch()
+        (self.state / "watch-seen.json").write_text("[]", encoding="utf-8")
+        self.install(self.base_routes())
+        code, lines = self.run_once()
+        self.assertEqual(code, 1)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("watch-seen.json", lines[0])
+
+    def test_corrupt_loop_config_errors_instead_of_silently_weakening_trust(self) -> None:
+        project = Path(self.tmp.name) / "badcfg"
+        (project / ".loop").mkdir(parents=True)
+        (project / ".loop" / "config.json").write_text("{corrupt", encoding="utf-8")
+        prev_cwd = Path.cwd()
+        try:
+            os.chdir(project)
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                code = watch_prs.main(["--once"])
+            lines = [line for line in buffer.getvalue().splitlines() if line]
+        finally:
+            os.chdir(prev_cwd)
+        self.assertEqual(code, 2)
+        self.assertTrue(lines[0].startswith("WATCH_ERROR invalid .loop/config.json:"), lines)
+
+    def test_invalid_interval_and_multiline_status_sanitization(self) -> None:
+        self.watch()
+        self.install(self.base_routes())
+        for bad_interval in ("0", "-1", "nan", "inf"):
+            code, lines = self.run_once(["--interval", bad_interval])
+            self.assertEqual(code, 2, bad_interval)
+            self.assertTrue(
+                lines[0].startswith("WATCH_ERROR interval must be a positive finite number"),
+                (bad_interval, lines),
+            )
+
+        self.run_once()
+        self.install(
+            self.base_routes(
+                **{
+                    f"repos/acme/app/commits/{HEAD}/status": {
+                        "statuses": [
+                            {
+                                "context": "CodeRabbit",
+                                "state": "success",
+                                "description": "Line 1\nLine 2\r\nLine 3",
+                            }
+                        ]
+                    }
+                }
+            )
+        )
+        code, lines = self.run_once()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("Line 1 Line 2 Line 3", lines[0])
 
     def test_default_runner_uses_utf8_and_wraps_oserror_as_gh_error(self) -> None:
         from unittest import mock

@@ -36,8 +36,9 @@ class ParseTimeTests(unittest.TestCase):
         parsed = ci_audit.parse_time("2026-01-01T12:00:00Z")
         self.assertEqual(parsed, START)
 
-    def test_none_stays_none(self) -> None:
+    def test_none_and_invalid_strings_stay_none(self) -> None:
         self.assertIsNone(ci_audit.parse_time(None))
+        self.assertIsNone(ci_audit.parse_time("not-a-timestamp"))
 
 
 class SummarizeTests(unittest.TestCase):
@@ -87,8 +88,12 @@ class SummarizeTests(unittest.TestCase):
         buf = io.StringIO()
         with redirect_stdout(buf):
             ci_audit.print_report(summary, "group/project", "gitlab")
-        self.assertIn("untraced", buf.getvalue())
-        self.assertIn("      -", buf.getvalue())
+        text = buf.getvalue()
+        self.assertIn("untraced", text)
+        self.assertIn("      -", text)
+        self.assertIn("queue", text)
+        self.assertIn("work", text)
+        self.assertIn("run", text)
 
     def test_empty_input_is_empty(self) -> None:
         summary = ci_audit.summarize({"jobs": {}, "steps": {}})
@@ -176,6 +181,61 @@ class CollationAndPaginationTests(unittest.TestCase):
         self.assertEqual(len(collated["jobs"]["build"]), 100)
         self.assertIn("deploy", collated["jobs"])
         self.assertIsNone(collated["jobs"]["deploy"][0]["setup"])
+
+    def test_github_filters_cancelled_and_skipped_runs_and_jobs(self) -> None:
+        runs = ci_audit.completed_runs(
+            "o/r",
+            "CI",
+            10,
+            gh=lambda _args: [
+                {"databaseId": 1, "conclusion": "success", "createdAt": "2026-01-01T12:00:00Z"},
+                {"databaseId": 2, "conclusion": "cancelled", "createdAt": "2026-01-01T12:00:00Z"},
+                {"databaseId": 3, "conclusion": "skipped", "createdAt": "2026-01-01T12:00:00Z"},
+                {"databaseId": 4, "conclusion": "failure", "createdAt": "2026-01-01T12:00:00Z"},
+            ],
+        )
+        self.assertEqual([r["databaseId"] for r in runs], [1, 4])
+
+        collated = ci_audit.collate(
+            "o/r",
+            runs[:1],
+            self.pattern,
+            gh=lambda _args: {
+                "jobs": [
+                    {
+                        "name": "test",
+                        "conclusion": "cancelled",
+                        "created_at": "2026-01-01T12:00:00Z",
+                        "started_at": "2026-01-01T12:00:01Z",
+                        "completed_at": "2026-01-01T12:00:02Z",
+                        "steps": [],
+                    },
+                    {
+                        "name": "test",
+                        "conclusion": "success",
+                        "created_at": "2026-01-01T12:00:00Z",
+                        "started_at": "2026-01-01T12:00:05Z",
+                        "completed_at": "2026-01-01T12:00:25Z",
+                        "steps": [],
+                    },
+                ]
+            },
+        )
+        self.assertEqual(len(collated["jobs"]["test"]), 1)
+        self.assertEqual(collated["jobs"]["test"][0]["total"], 20.0)
+
+    def test_completed_gitlab_pipelines_respects_max_pages_cap(self) -> None:
+        pages_seen: list[str] = []
+
+        def fake_glab(path: str, *, host=None, raw: bool = False):
+            pages_seen.append(path)
+            # Return 100 skipped pipelines per page to prove pagination terminates at MAX_JOB_PAGES
+            return [{"id": i, "status": "skipped"} for i in range(100)]
+
+        with patch.object(ci_audit, "MAX_JOB_PAGES", 3):
+            pipes = ci_audit.completed_gitlab_pipelines("g%2Fp", None, 5, glab=fake_glab)
+        self.assertEqual(pipes, [])
+        self.assertEqual(len(pages_seen), 3)
 
 
 class GitLabHelpersTests(unittest.TestCase):
@@ -278,6 +338,40 @@ class MainTests(unittest.TestCase):
         self.assertEqual(payload["repo"], "group/sub/proj")
         self.assertEqual(payload["jobs"][0]["job"], "test")
         self.assertIsNone(payload["jobs"][0]["setup_avg"])
+
+    def test_github_main_json_and_cli_error_paths(self) -> None:
+        def fake_gh(args: list[str]):
+            if args[0] == "run":
+                return [{"databaseId": 7, "conclusion": "success", "createdAt": "2026-01-01T12:00:00Z"}]
+            return {
+                "jobs": [
+                    {
+                        "name": "unit",
+                        "conclusion": "success",
+                        "created_at": "2026-01-01T12:00:00Z",
+                        "started_at": "2026-01-01T12:00:05Z",
+                        "completed_at": "2026-01-01T12:00:35Z",
+                        "steps": [
+                            {"name": "Checkout", "started_at": "2026-01-01T12:00:05Z", "completed_at": "2026-01-01T12:00:10Z"},
+                            {"name": "Pytest", "started_at": "2026-01-01T12:00:10Z", "completed_at": "2026-01-01T12:00:35Z"},
+                        ],
+                    }
+                ]
+            }
+
+        buf = io.StringIO()
+        with patch.object(ci_audit, "run_gh", side_effect=fake_gh), redirect_stdout(buf):
+            code = ci_audit.main(["--forge", "github", "--repo", "o/r", "--workflow", "CI", "--json"])
+        self.assertEqual(code, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["forge"], "github")
+        self.assertEqual(payload["jobs"][0]["setup_avg"], 5.0)
+        self.assertEqual(payload["jobs"][0]["work_avg"], 25.0)
+
+        with patch.object(ci_audit.subprocess, "run", side_effect=FileNotFoundError("gh")):
+            with self.assertRaises(SystemExit) as ctx:
+                ci_audit.run_gh(["run", "list"])
+            self.assertIn("not found on PATH", str(ctx.exception))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,9 @@
-"""Session file layout, process locking, and event-sourced log replay."""
+"""Session file layout, process locking, event-sourced log replay, and canonical stop rules."""
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import subprocess
@@ -13,6 +15,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from autoresearch_lib.common import (
     ARError,
+    LockContentionError,
     SESSION,
     fmt,
     from_iso,
@@ -24,6 +27,8 @@ from autoresearch_lib.common import (
 from autoresearch_lib.git_ops import ensure_excluded, find_repo
 
 EMPTY_LOCK_GRACE_SECONDS = 5.0
+_WIN_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_WIN_STILL_ACTIVE = 259
 
 
 class Session:
@@ -72,21 +77,57 @@ class Session:
         return entry
 
 
+def _win_pid_alive(pid: int) -> Optional[bool]:
+    """Fast, exact Windows PID liveness check via kernel32 OpenProcess."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetExitCodeProcess.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+
+        handle = kernel32.OpenProcess(_WIN_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            err = ctypes.get_last_error()
+            # ERROR_ACCESS_DENIED (5) means the process exists under another privilege level.
+            return err == 5
+        try:
+            exit_code = wintypes.DWORD()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return int(exit_code.value) == _WIN_STILL_ACTIVE
+            return True
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return None
+
+
 def pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
     if os.name == "nt":
-        # tasklist writes the OEM code page. text=True under PYTHONUTF8
-        # decodes that as UTF-8, raises, and leaves stdout None.
+        fast = _win_pid_alive(pid)
+        if fast is not None:
+            return fast
+        # Fallback: tasklist CSV exact PID column match (binary stdout avoids OEM decode crash).
         try:
             proc = subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
                 capture_output=True,
                 timeout=10,
             )
         except (OSError, subprocess.SubprocessError):
             return False
-        return str(pid).encode("ascii") in (proc.stdout or b"")
+        text = (proc.stdout or b"").decode("ascii", "ignore")
+        for row in csv.reader(io.StringIO(text)):
+            if len(row) >= 2 and row[1].strip() == str(pid):
+                return True
+        return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -101,6 +142,7 @@ class Lock:
 
     def __init__(self, path: Path):
         self.path = path
+        self._acquired = False
 
     def _create_atomically(self, pid_bytes: bytes) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -132,6 +174,7 @@ class Lock:
         for _ in range(3):
             try:
                 self._create_atomically(pid_bytes)
+                self._acquired = True
                 return self
             except FileExistsError:
                 if self._stale():
@@ -149,10 +192,10 @@ class Lock:
                     pid = self.path.read_text(encoding="utf-8").strip() or "?"
                 except OSError:
                     continue
-                raise ARError(
+                raise LockContentionError(
                     f"another controller command (pid {pid}) is running in this session; wait for it to finish"
                 )
-        raise ARError(f"could not acquire {self.path}")
+        raise LockContentionError(f"could not acquire {self.path}")
 
     def _stale(self) -> bool:
         try:
@@ -169,9 +212,13 @@ class Lock:
         return not pid_alive(pid)
 
     def __exit__(self, *exc: Any) -> None:
+        if not self._acquired:
+            return
+        self._acquired = False
         try:
-            self.path.unlink()
-        except FileNotFoundError:
+            if self.path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                self.path.unlink()
+        except OSError:
             pass
 
 
@@ -286,6 +333,23 @@ def replay(entries: List[Dict[str, Any]]) -> State:
     return state
 
 
+def stop_condition(state: State, session: Session) -> Optional[Tuple[str, str]]:
+    """Single canonical evaluator for live stop rules: returns `(by, reason)` or None."""
+    if state.config is None or state.baseline is None:
+        return None
+    if state.target is not None and reached(state.best_metric, float(state.target), state.direction):
+        return "target", f"best {fmt(state.best_metric)} meets target {fmt(state.target)}"
+    if session.stop_file.exists():
+        return "user", f"stop requested ({session.rel(session.stop_file)} exists)"
+    if state.deadline and utcnow() >= from_iso(state.deadline):
+        return "budget", "time budget used up"
+    if state.max_iterations is not None and len(state.trials) >= state.max_iterations:
+        return "limit", f"iteration limit {state.max_iterations} reached"
+    if state.patience is not None and state.streak() >= int(state.patience):
+        return "patience", f"{state.streak()} trials in a row without a keep"
+    return None
+
+
 def effective(state: State, session: Session) -> Tuple[str, str]:
     """(status, reason): active, stopped, complete, or none."""
     if state.config is None or state.baseline is None:
@@ -293,19 +357,15 @@ def effective(state: State, session: Session) -> Tuple[str, str]:
     if state.stop:
         status = "complete" if state.stop.get("by") == "target" else "stopped"
         return status, state.stop.get("reason", "")
-    if state.target is not None and reached(state.best_metric, float(state.target), state.direction):
-        return "complete", f"best {fmt(state.best_metric)} meets target {fmt(state.target)}"
-    if session.stop_file.exists():
-        return "stopped", f"stop requested ({session.rel(session.stop_file)} exists)"
-    if state.deadline and utcnow() >= from_iso(state.deadline):
-        return "stopped", "time budget used up"
-    if state.max_iterations is not None and len(state.trials) >= state.max_iterations:
-        return "stopped", f"iteration limit {state.max_iterations} reached"
+    cond = stop_condition(state, session)
+    if cond is not None:
+        by, reason = cond
+        return ("complete" if by == "target" else "stopped"), reason
     return "active", ""
 
 
-def load(args: Any, *, ensure_exclude: bool = False) -> Tuple[Path, Session, State]:
-    repo = find_repo(getattr(args, "repo", None))
+def load_session(repo_arg: Optional[str], *, ensure_exclude: bool = False) -> Tuple[Path, Session, State]:
+    repo = find_repo(repo_arg)
     session = Session(repo)
     state = replay(session.read())
     if state.config is None or state.baseline is None:

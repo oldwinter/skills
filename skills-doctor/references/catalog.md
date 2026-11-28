@@ -13,6 +13,7 @@ The CLI does not create or overwrite a catalog automatically.
 ## Schema
 
 The top-level keys are exactly `version` (integer 1), `capabilities`, and `skills`.
+All capability IDs, profile names, tool names, and skill directory names must be lowercase ASCII matching `^[a-z0-9][a-z0-9._-]*$`. Every `sources` entry must be a repo-relative path using POSIX `/` separators (so it matches the discovered `SKILL.md` entrypoint on all platforms).
 Each capability requires these fields:
 
 | Field | Meaning |

@@ -147,34 +147,28 @@ Next:       <actions the user may want>
 
 | Trigger | First fix | Fallback |
 |---|---|---|
-| A worker fails, hangs, or returns an empty/stub chapter | Retry once with the same packet and a stricter output format | Draft that chapter sequentially yourself, log the failure, list it in the report |
-| The harness has no subagent or task tooling | Draft sequentially in chapter order and say so | If the context cannot hold the plan, split by act and keep bible plus summaries in context |
-| The context window cannot hold the whole manuscript | Keep the bible, contracts, and summaries in context; read chapters only for merge | Split the manuscript by act or chapter range, write a progress table, and resume from it |
-| Two chapters contradict each other | Resolve from the bible/timeline and pick the canonical value | If canon is unclear, fix the earlier chapter, update the bible, mark the conflict open and flag it |
-| Total length is under target | Expand existing scenes and beats inside their contracts | Propose added scenes or chapters as a plan and ask |
-| Total length is over target | Trim redundancy, repeated information, and filler description | Propose structural cuts before deleting plot; ask before cutting more than 10 percent |
-| The user's existing draft could be damaged | Copy it to a backup path first and edit the copy | Never rewrite or delete in place; show the diff summary and ask |
-| Counting unit or a needed source is missing | Ask once, listing the exact gap and the default you would use | Use this skill's documented count rule and state it; mark source gaps as open threads |
-| A worker invents canon or new named characters | Quarantine that chapter's inventions, merge only what the bible supports | Record accepted additions in the bible, rewrite unsupported ones in step 6 |
-| Requested document format cannot be produced | Deliver Markdown and say why the conversion failed | Never claim a converted file exists without opening it |
+| Worker fails, hangs, or returns a stub | Retry once (see step 5) | Draft sequentially yourself, log and report |
+| No subagent/task tooling | Draft sequentially in chapter order and state it | Split by act with bible + summaries in context |
+| Context cannot hold full manuscript | Keep bible, contracts, and summaries loaded; read chapters only for merge | Split by act/chapter range with a progress table |
+| Chapters contradict each other | Resolve from bible/timeline (step 6) | Fix earlier chapter, update bible, mark open if canon is unclear |
+| Length outside tolerance | Expand or trim per step 7 without filler | Propose structural additions/cuts and ask |
+| Existing draft could be damaged | Back up to a copy before editing | Show diff summary and ask before overwriting |
+| Missing counting unit or source | Ask once with exact gap and proposed default | Use `count_words.py` rule and log open gaps |
+| Worker invents canon | Quarantine inventions; merge only bible-backed text | Record accepted additions in bible; rewrite the rest in step 6 |
+| Requested format conversion fails | Deliver Markdown and state why conversion failed | Never claim an unverified converted file |
 
 ## Checkpoints
 
-- 🔴 BEFORE DRAFTING: bible plus chapter plan approved (step 4).
-- 🔴 BEFORE LARGE REWRITES: resequencing, POV/tense change, retcon, or cutting more than 10 percent — confirm scope and backup first.
-- 🔴 BEFORE DISCARDING EXISTING PROSE: backup the file and get explicit approval; the user's draft wins over your plan.
+- 🔴 BEFORE DRAFTING: bible + chapter plan approved (step 4).
+- 🔴 BEFORE LARGE REWRITES OR DISCARDING EXISTING PROSE: resequencing, POV/tense change, retcon, cutting >10%, or overwriting an existing draft — confirm scope and take a backup first.
 
 ## Do not
 
-- Copy source texts verbatim; paraphrase and keep quoted material short and attributable.
-- Change canon silently; every accepted change goes into the bible with chapter and reason.
-- Rewrite or delete the author's existing draft without approval and a backup.
-- Invent quotes, citations, sources, or real-world facts presented as sourced.
-- Generate walls of prose without a contract and the count gate.
-- Pad to hit a number with filler, repeated reflection, or recap.
+- Copy source texts verbatim, or invent quotes, citations, or real-world facts.
+- Change canon silently; record every accepted change in `bible.md` with chapter and reason.
+- Generate uncontracted prose, pad with filler/recap to hit a count, or add meta commentary/AI disclaimers into manuscript text.
 - Put personal data, private material, or credentials in the bible, manuscript, or report.
-- Add meta commentary, progress notes, or AI disclaimers inside the manuscript text.
-- Claim a count, a chapter, or a deliverable that has not been measured or opened.
+- Claim a count, chapter, or deliverable that has not been measured or opened.
 
 ## Resources
 

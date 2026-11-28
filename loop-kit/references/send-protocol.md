@@ -74,9 +74,10 @@ For each other approved card:
 1. **Re-read the thread.** Its state first: a pull-request card whose pull
    request is merged or closed is dropped, with a `staleReason` naming who and
    when. Then the new comments after the card's `createdAt`:
-   - On an issue, any new comment: do not post. Set `status: stale`, a one-line
-     `staleReason` naming the comment, a fresh `draft` that answers it,
-     `edited: null` and a new `createdAt`. It goes back to the maintainer.
+   - On an issue, any new comment: do not post. Mark it stale with a fresh draft
+     using `desk.py stale <id> --reason "<comment summary>" --draft-file <file>`
+     (which keeps `status: stale`, clears `edited`, and stamps a new
+     `createdAt`). It goes back to the maintainer.
    - On a pull request, only trusted or owner comments count that way. Anyone
      else's comment is not read: set `status: stale` with a `staleReason` naming
      only its author, and leave the draft alone.
@@ -184,7 +185,10 @@ Then advance the cursor and release the lock.
    pending/stale --drop--> dropped ---- gc ----> desk/archive/
 ```
 
-- Only a human moves `pending` or `stale` to `approved` (or to `dropped`).
+- Only a human moves `pending` or `stale` to `approved` (or drops a still-open
+  card). A loop may drop an `approved` pull-request card only when the pull
+  request was already merged or closed on the forge, naming who and when in
+  `staleReason`.
 - Only a loop moves `approved` to `sending` and then to `sent` or `stale`.
 - `claim` refuses anything that is not `approved` (including `stale`, which must
   be re-approved by a human first), and refuses a second claim: two ticks cannot

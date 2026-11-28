@@ -53,33 +53,37 @@ def is_wsl_bash(resolved: str, *, platform_name: str | None = None) -> bool:
     return lowered.endswith(("\\system32\\bash.exe", "\\syswow64\\bash.exe"))
 
 
-def shell(name: str, why: str) -> tuple[str, str, str]:
+def shell(name: str, why: str, *, platform_name: str | None = None) -> tuple[str, str, str]:
     """A shell row that names the resolved binary and flags Windows WSL bash."""
     resolved = shutil.which(name)
     if not resolved:
         return ("FAIL", name, f"not on PATH — needed {why}")
+    if is_wsl_bash(resolved, platform_name=platform_name):
+        # Short-circuit before running `--version`: WSL bash.exe can stall or emit UTF-16LE.
+        return ("WARN", name, f"{resolved} — WSL bash does not share Windows paths; prefer Git Bash")
     detail = f"{resolved} ({tool_version(resolved)})"
-    if is_wsl_bash(resolved):
-        return ("WARN", name, f"{detail} — WSL bash does not share Windows paths; prefer Git Bash")
     return ("PASS", name, detail)
 
 
-def claude_link(repo: Path) -> tuple[str, str, str]:
+def claude_link(repo: Path, *, platform_name: str | None = None) -> tuple[str, str, str]:
     path = repo / "CLAUDE.md"
     agents = repo / "AGENTS.md"
+    is_windows = (platform_name or os.name) == "nt"
     if path.is_symlink():
         raw_target = os.readlink(path)
         if not path.is_file():
             return ("FAIL", "CLAUDE.md", f"dangling symlink -> {raw_target}")
-        if agents.is_file():
-            try:
-                if path.resolve() != agents.resolve():
-                    return ("FAIL", "CLAUDE.md", f"symlink -> {raw_target} (expected AGENTS.md)")
-            except OSError:
-                return ("FAIL", "CLAUDE.md", f"unresolvable symlink -> {raw_target}")
+        if not agents.is_file():
+            return ("FAIL", "CLAUDE.md", f"symlink -> {raw_target} (AGENTS.md missing)")
+        try:
+            if path.resolve() != agents.resolve():
+                return ("FAIL", "CLAUDE.md", f"symlink -> {raw_target} (expected AGENTS.md)")
+        except OSError:
+            return ("FAIL", "CLAUDE.md", f"unresolvable symlink -> {raw_target}")
         return ("PASS", "CLAUDE.md", f"symlink -> {raw_target}")
     if path.is_file():
-        return ("WARN", "CLAUDE.md", "regular file, not a symlink to AGENTS.md")
+        status = "WARN" if is_windows else "FAIL"
+        return (status, "CLAUDE.md", "regular file, not a symlink to AGENTS.md")
     return ("FAIL", "CLAUDE.md", "missing — should symlink to AGENTS.md")
 
 

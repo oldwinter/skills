@@ -82,7 +82,7 @@ Only threads created in the last `windowDays` days are the loop's. Older ones ar
 
 ```bash
 CREATED=$(python3 -c "import datetime as d;print((d.datetime.now(d.timezone.utc)-d.timedelta(days=3)).strftime('%Y-%m-%d'))")
-SINCE=$(python3 -c "import json,sys;s=json.load(open(sys.argv[1],encoding='utf-8-sig')).get('since');print(s[:10] if s else sys.argv[2])" "$STATE/github.json" "$CREATED")
+SINCE=$(python3 -c "import json,os,sys;s=json.load(open(sys.argv[1],encoding='utf-8-sig')).get('since') if os.path.exists(sys.argv[1]) else None;print(s[:10] if s else sys.argv[2])" "$STATE/github.json" "$CREATED")
 gh search issues --repo "$REPO" --include-prs --created ">=$CREATED" --updated ">=$SINCE" --limit 100 \
   --json number,title,isPullRequest,state,author,createdAt,updatedAt,url
 ```

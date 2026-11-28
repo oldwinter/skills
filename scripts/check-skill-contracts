@@ -8,7 +8,8 @@ fixture trees can be audited by passing an explicit path. Paths with a hidden
 leading-dot component relative to REPO (`.git`, `.scratch`, `.claude`, ...) are
 local scratch or project-local tooling rather than published content; they are
 pruned before the scan. Relative Markdown links are checked across all published
-Markdown files (links inside fenced code blocks and inline code spans are ignored).
+Markdown files (including per-skill self-containment per ADR-001; links inside
+fenced code blocks and inline code spans are ignored).
 """
 
 from __future__ import annotations
@@ -25,11 +26,13 @@ import skill_repo  # noqa: E402
 PERSONAL_PATH_RE = re.compile(
     r"/Users/[A-Za-z0-9._-]+(?:/|\b)"
     r"|/home/[A-Za-z0-9._-]+(?:/|\b)"
-    r"|[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9._-]+"
+    r"|[A-Za-z]:[\\/]+[Uu][Ss][Ee][Rr][Ss][\\/]+[A-Za-z0-9._-]+"
 )
 
 # User-invoked skills keep a human-facing summary with trigger phrasing stripped (AGENTS.md).
 MANUAL_TRIGGER_RE = re.compile(r"\bmanual invocation only\b|\buse\s+(?:when|for|to)\b", re.IGNORECASE)
+
+SCRIPT_EXTS = frozenset({".py", ".cjs", ".mjs", ".js", ".ts", ".sh", ".ps1"})
 
 
 def check_openai_yaml(skill_file: Path, rel: Path, manual: bool | None) -> list[str]:
@@ -74,12 +77,13 @@ def check_openai_yaml(skill_file: Path, rel: Path, manual: bool | None) -> list[
             )
 
     raw_flag = policy.get("allow_implicit_invocation")
-    flag = raw_flag.strip().lower() if isinstance(raw_flag, str) else ""
-    if flag not in ("true", "false"):
-        errors.append(f"agents/openai.yaml policy.allow_implicit_invocation must be true or false: {label}")
+    if not isinstance(raw_flag, bool):
+        errors.append(
+            f"agents/openai.yaml policy.allow_implicit_invocation must be unquoted true or false: {label}"
+        )
         return errors
 
-    if manual is not None and manual != (flag == "false"):
+    if manual is not None and manual != (not raw_flag):
         errors.append(
             "invocation markers disagree (SKILL.md disable-model-invocation vs "
             f"agents/openai.yaml policy.allow_implicit_invocation): {label}"
@@ -87,7 +91,18 @@ def check_openai_yaml(skill_file: Path, rel: Path, manual: bool | None) -> list[
     return errors
 
 
-SCRIPT_EXTS = frozenset({".py", ".cjs", ".mjs", ".js", ".sh", ".ps1"})
+def _is_script_file(path: Path) -> bool:
+    if not path.is_file() or "__pycache__" in path.parts:
+        return False
+    if path.suffix.lower() in SCRIPT_EXTS:
+        return True
+    if not path.suffix:
+        try:
+            with path.open("rb") as fh:
+                return fh.read(2) == b"#!"
+        except OSError:
+            return False
+    return False
 
 
 def check_script_tests(skill_dir: Path, rel_dir: str) -> list[str]:
@@ -95,11 +110,7 @@ def check_script_tests(skill_dir: Path, rel_dir: str) -> list[str]:
     scripts_dir = skill_dir / "scripts"
     if not scripts_dir.is_dir():
         return []
-    has_code = any(
-        p.is_file() and p.suffix.lower() in SCRIPT_EXTS
-        for p in scripts_dir.rglob("*")
-        if "__pycache__" not in p.parts
-    )
+    has_code = any(_is_script_file(p) for p in scripts_dir.rglob("*"))
     if not has_code:
         return []
     tests_dir = skill_dir / "tests"
@@ -110,21 +121,29 @@ def check_script_tests(skill_dir: Path, rel_dir: str) -> list[str]:
     return []
 
 
+def _owning_skill_for(path: Path, resolved_skills: list[tuple[Path, Path]]) -> Path | None:
+    resolved = path.resolve()
+    for skill_dir, resolved_skill in resolved_skills:
+        try:
+            resolved.relative_to(resolved_skill)
+            return skill_dir
+        except ValueError:
+            continue
+    return None
+
+
 def check(repo: Path) -> list[str]:
     """Audit repo and return sorted list of contract failure messages."""
     failures: list[str] = []
     skill_dirs = skill_repo.discover_skills(repo)
 
-    # Reject duplicate skill names across directories
-    seen_names: dict[str, list[Path]] = {}
-    for skill_dir in skill_dirs:
-        seen_names.setdefault(skill_dir.name, []).append(skill_dir)
-    for name, paths in sorted(seen_names.items()):
-        if len(paths) > 1:
-            joined = ", ".join(p.relative_to(repo).as_posix() for p in paths)
-            failures.append(f"duplicate skill name '{name}': {joined}")
+    for name, paths in skill_repo.find_duplicate_skill_names(skill_dirs):
+        joined = ", ".join(p.relative_to(repo).as_posix() for p in paths)
+        failures.append(f"duplicate skill name '{name}': {joined}")
 
+    skill_by_name: dict[str, Path] = {}
     for skill_dir in skill_dirs:
+        skill_by_name.setdefault(skill_dir.name, skill_dir)
         skill_file = skill_dir / "SKILL.md"
         rel = skill_file.relative_to(repo)
         content, read_err = skill_repo.read_utf8_strict(skill_file)
@@ -140,12 +159,28 @@ def check(repo: Path) -> list[str]:
         failures.extend(check_openai_yaml(skill_file, rel, fm.manual))
         failures.extend(check_script_tests(skill_dir, skill_dir.relative_to(repo).as_posix()))
 
+    resolved_skills = [(d, d.resolve()) for d in skill_dirs]
+
     for path in skill_repo.iter_public_files(repo):
-        content = skill_repo.read_utf8_optional(path)
-        if content is None:
-            continue
         if path.suffix.lower() == ".md":
-            failures.extend(skill_repo.check_markdown_links(path, repo, content))
+            content, read_err = skill_repo.read_utf8_strict(path)
+            if read_err is not None or content is None:
+                failures.append(f"unreadable Markdown file ({read_err}): {path.relative_to(repo).as_posix()}")
+                continue
+            owner = _owning_skill_for(path, resolved_skills)
+            allowed: tuple[Path, ...] = ()
+            if owner is not None:
+                allowed_names = skill_repo.CROSS_SKILL_LINK_ALLOWLIST.get(owner.name, frozenset())
+                allowed = tuple(skill_by_name[n] for n in sorted(allowed_names) if n in skill_by_name)
+            failures.extend(
+                skill_repo.check_markdown_links(
+                    path, repo, content, owning_skill=owner, allowed_external_dirs=allowed
+                )
+            )
+        else:
+            content = skill_repo.read_utf8_optional(path)
+            if content is None:
+                continue
         if PERSONAL_PATH_RE.search(content):
             failures.append(f"personal machine path: {path.relative_to(repo).as_posix()}")
 

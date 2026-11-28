@@ -57,6 +57,8 @@ class CanvasCheckTests(unittest.TestCase):
             ("navigation-cycle", {"text": "[[check.canvas|Return]]"}, True),
             ("code-span-wikilink-ignored", {"text": "Use `[[not-a-file]]` in prose"}, True),
             ("fenced-wikilink-ignored", {"text": "```cpp\n[[nodiscard]] int f();\n```"}, True),
+            ("inline-triple-backtick-does-not-hide-broken-link", {"text": "```code``` inline\n[[missing.canvas]]"}, False),
+            ("bracket-in-wikilink-alias-caught", {"text": "[[missing.canvas|See [1] more]]"}, False),
             ("invalid-subpath", {"type": "file", "file": "check.canvas", "subpath": "no-hash"}, False),
             ("group-node", {"type": "group", "color": "#2f6b55"}, True),
             ("link-node", {"type": "link", "url": "https://example.com"}, True),
@@ -127,6 +129,28 @@ class CanvasCheckTests(unittest.TestCase):
             self.assertTrue(
                 any("maps/parent.canvas: cyclic Canvas embedding" in e for e in cyclic["errors"]),
                 cyclic["errors"],
+            )
+
+    def test_extensionless_wikilink_symlink_outside_vault_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            outer = Path(directory)
+            secret = outer / "secret.md"
+            secret.write_text("# outside\n", encoding="utf-8")
+            vault = outer / "vault"
+            vault.mkdir()
+            link = vault / "escape.md"
+            try:
+                link.symlink_to(secret)
+            except OSError:
+                self.skipTest("symlinks require privilege on this platform")
+            data = copy.deepcopy(BASE)
+            data["nodes"][0]["text"] = "See [[escape]]"
+            (vault / "check.canvas").write_text(json.dumps(data), encoding="utf-8")
+            report = check_canvas.validate_canvases(vault, [Path("check.canvas")])
+            self.assertFalse(report["valid"], report)
+            self.assertTrue(
+                any("reference outside vault" in e for e in report["errors"]),
+                report["errors"],
             )
 
     def test_shipped_example_canvases_validate(self) -> None:

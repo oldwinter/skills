@@ -50,7 +50,7 @@ Start the tick by sending, then do new work.
    - The thread moved (new replies, an edit, the question answered elsewhere, the bug fixed by someone else): mark it `stale` with a one-line `staleReason` and put a fresh `draft` on the card. It goes back to the maintainer.
    - Unchanged: go on.
 4. **Claim before acting.** `python3 <kit-dir>/scripts/desk.py --state <stateDir>/desk claim <id>` must succeed before anything touches the network. Exit 3 means it is not claimable: leave it and report it.
-5. Post `edited ?? draft` exactly, as the maintainer, in the poster's language and on the poster's platform: an X reply, a Discord message in the same channel or thread, a Reddit comment, or a GitHub comment on the issue the card names. Read the text from the card (or the file the maintainer wrote) and paste it verbatim into the platform's composer; never retype, translate or "improve" the approved text.
+5. Post `edited ?? draft` exactly, as the maintainer, in the poster's language and on the poster's platform: an X reply, a Discord message in the same channel or thread, a Reddit comment, or a GitHub issue/comment (`gh issue create` when `where: "github-issue"` has `number: 0`, otherwise commenting on the issue the card names). Read the text from the card (or the file the maintainer wrote) and paste it verbatim into the platform's composer; never retype, translate or "improve" the approved text.
 6. On success: `python3 <kit-dir>/scripts/desk.py --state <stateDir>/desk sent <id> --url <permalink of what was posted>`. On failure: `python3 <kit-dir>/scripts/desk.py --state <stateDir>/desk stale <id> --reason "<what was done and what failed>"`, so it returns to the maintainer and is never retried on its own.
 7. A card with `sendWith: "fix-pr"` posts only after its fix PR is open and its URL is recorded on the card; the reply then names that PR. A card with `then: "close"` closes the GitHub issue it names after the comment lands.
 
@@ -110,7 +110,7 @@ Filter before anything bulky reaches the main context.
    | --- | --- |
    | Reproducible bug | Search the project's issues for a duplicate, reproduce it on the poster's platform, then fix it test-first (see "4. Act"). |
    | Valuable, small request in line with the product | Build it the same way. |
-   | Needs a product decision | Open or find a GitHub issue quoting the request and its link, and put the decision on the desk. Do not build it. |
+   | Needs a product decision | Search for an existing GitHub issue; draft a `social` desk card (`where: "github-issue"`) proposing to open or comment on the issue with the request and its link, and put the decision on the desk. Do not open an issue before approval and do not build it. |
    | Needs details | Draft a reply asking for exactly what would let the loop reproduce: platform, version, steps, a file, a screenshot. |
    | Question | Answer it only if the answer is certain from the code or the docs; otherwise say it has been passed to the maintainer. |
    | Praise worth a thanks | Draft a short thanks. |

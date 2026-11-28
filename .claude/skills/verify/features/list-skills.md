@@ -36,7 +36,10 @@ Derive the expected name sets from the tree before asserting. The counts move ev
 cd "$repo"
 # Every SKILL.md the full-depth scan can see: the whole tree, hidden dirs
 # included (.git is excluded — a clone never stores skills there).
-mapfile -t all_dirs < <(find . -name SKILL.md -not -path './.git/*' | sed 's|^\./||; s|/SKILL.md$||' | sort)
+all_dirs=()
+while IFS= read -r dir; do
+  all_dirs+=("$dir")
+done < <(find . -name SKILL.md -not -path './.git/*' | sed 's|^\./||; s|/SKILL.md$||' | sort)
 # The shallow scan sees depth-1 dirs plus the harness convention roots the CLI
 # always checks — verified to be .claude/skills, .agents/skills, .codex/skills;
 # other hidden dirs like .dotprobe/skills are not scanned shallow.

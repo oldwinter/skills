@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Discover and run every published skill's unittest suite.
 
-Usage: run-skill-tests [--repo REPO] [--suite SKILL_NAME]
+Usage: run-skill-tests [--repo REPO] [--suite SKILL_NAME_OR_REL_PATH]
 
 Automatically discovers `<skill>/tests` under published skills via
 `scripts/skill_repo.py` so `justfile` never holds a duplicate list, runs each
@@ -23,8 +23,8 @@ import skill_repo  # noqa: E402
 RAN_RE = re.compile(r"^Ran\s+(\d+)\s+test(?:s)?\s+in\s+([0-9.]+s)", re.MULTILINE)
 
 
-def run_suite(repo: Path, test_dir: Path) -> tuple[bool, int, str, str]:
-    """Run one skill's unittest suite and return `(ok, test_count, elapsed, output)`."""
+def run_suite(repo: Path, test_dir: Path) -> tuple[bool, int, str, str, int]:
+    """Run one skill's unittest suite and return `(ok, test_count, elapsed, output, returncode)`."""
     rel = test_dir.relative_to(repo).as_posix()
     proc = subprocess.run(
         [sys.executable, "-m", "unittest", "discover", "-s", rel, "-q"],
@@ -34,30 +34,67 @@ def run_suite(repo: Path, test_dir: Path) -> tuple[bool, int, str, str]:
         encoding="utf-8",
         errors="replace",
     )
-    combined = (proc.stdout + proc.stderr).strip()
-    match = RAN_RE.search(combined)
+    # unittest always writes its `Ran N tests in Xs` summary to stderr; taking
+    # the last match on stderr prevents test stdout from shadowing the count.
+    matches = list(RAN_RE.finditer(proc.stderr))
+    match = matches[-1] if matches else None
     count = int(match.group(1)) if match else 0
     elapsed = match.group(2) if match else "0.000s"
     ok = proc.returncode == 0 and count > 0
-    return ok, count, elapsed, combined
+    combined = (proc.stdout + proc.stderr).strip()
+    return ok, count, elapsed, combined, proc.returncode
+
+
+def select_suites(repo: Path, suites: list[Path], requested: list[str]) -> tuple[list[Path], list[str]]:
+    """Resolve `--suite` names (skill basename or repo-relative skill path)."""
+    by_rel: dict[str, Path] = {}
+    by_name: dict[str, list[Path]] = {}
+    for test_dir in suites:
+        skill_rel = test_dir.parent.relative_to(repo).as_posix()
+        by_rel[skill_rel] = test_dir
+        by_name.setdefault(test_dir.parent.name, []).append(test_dir)
+
+    selected: list[Path] = []
+    seen: set[Path] = set()
+    errors: list[str] = []
+    for raw in requested:
+        token = raw.strip().replace("\\", "/").rstrip("/")
+        if "/" not in token and token in by_name:
+            matches = by_name[token]
+            if len(matches) > 1:
+                rels = ", ".join(m.parent.relative_to(repo).as_posix() for m in matches)
+                errors.append(f"ambiguous suite '{token}' (matches: {rels}; pass repo-relative path)")
+                continue
+            target = matches[0]
+        elif token in by_rel:
+            target = by_rel[token]
+        else:
+            errors.append(f"unknown suite '{token}'")
+            continue
+        if target not in seen:
+            seen.add(target)
+            selected.append(target)
+    return sorted(selected), errors
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Discover and execute published skill test suites.")
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--suite", action="append", help="Run only the named skill suite(s)")
+    parser.add_argument(
+        "--suite",
+        action="append",
+        help="Run only the named skill suite(s) (skill name or repo-relative skill path)",
+    )
     args = parser.parse_args(argv)
 
     repo = args.repo.resolve()
     suites = skill_repo.discover_skill_test_dirs(repo)
     if args.suite:
-        wanted = set(args.suite)
-        available = {d.parent.name: d for d in suites}
-        unknown = sorted(wanted - available.keys())
-        if unknown:
-            print(f"run-skill-tests: unknown suite(s): {', '.join(unknown)}", file=sys.stderr)
+        suites, select_errors = select_suites(repo, suites, args.suite)
+        if select_errors:
+            for err in select_errors:
+                print(f"run-skill-tests: {err}", file=sys.stderr)
             return 2
-        suites = [available[name] for name in sorted(wanted)]
 
     if not suites:
         print("run-skill-tests: no skill test suites found", file=sys.stderr)
@@ -67,13 +104,15 @@ def main(argv: list[str] | None = None) -> int:
     failures = 0
     for test_dir in suites:
         rel = test_dir.relative_to(repo).as_posix()
-        ok, count, elapsed, output = run_suite(repo, test_dir)
+        ok, count, elapsed, output, returncode = run_suite(repo, test_dir)
         total_tests += count
         if ok:
             print(f"PASS  {rel:<40} Ran {count} tests in {elapsed}")
         else:
             failures += 1
-            reason = "0 tests discovered" if count == 0 else "suite failed"
+            # Python 3.9-3.11 exits 0 on 0 tests; Python 3.12+ exits 5 with "NO TESTS RAN".
+            no_tests = count == 0 and (returncode == 0 or (returncode == 5 and "NO TESTS RAN" in output))
+            reason = "0 tests discovered" if no_tests else "suite failed"
             print(f"FAIL  {rel:<40} ({reason})", file=sys.stderr)
             if output:
                 print(output, file=sys.stderr)

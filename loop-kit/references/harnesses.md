@@ -91,16 +91,16 @@ after `--stale-seconds` (default 7200) while saying so in the log.
 
 ## systemd
 
-A user timer per loop, plus a service that runs one tick:
+A user timer per loop, plus a service that runs one tick (the tick skill itself
+acquires and releases its own lock, matching the cron recipe above so the
+scheduler never double-locks or releases a running tick's lock):
 
 ```ini
 # ~/.config/systemd/user/loop-triage.service
 [Service]
 Type=oneshot
 WorkingDirectory=%h/<repo>
-ExecStart=/usr/bin/env python3 <kit-dir>/scripts/loopkit.py lock acquire --name triage-github
 ExecStart=/usr/bin/env <agent> run loop-triage-github
-ExecStopPost=/usr/bin/env python3 <kit-dir>/scripts/loopkit.py lock release --name triage-github
 ```
 
 ```ini
@@ -121,16 +121,14 @@ with `%h/<repo>/`: `<kit-dir>` already includes wherever the suite was installed
 
 ## Windows Task Scheduler
 
-Wrap the lock acquire, agent invocation, and `finally` lock release in one
-PowerShell command (use `py -3` or a full Python path if `python3` resolves to
-the Windows Store stub):
+Run the agent tick directly inside the repository (the tick skill acquires and
+releases its own lock; only the standalone five-minute send check wraps
+`loopkit.py lock acquire --name send-check` in a `try`/`finally` block). Use
+`py -3` or a full Python path if `python3` resolves to the Windows Store stub:
 
 ```powershell
-$cmd = 'py -3 <kit-dir>/scripts/loopkit.py lock acquire --name triage-github; ' +
-       'if ($LASTEXITCODE -eq 0) { try { <agent> run loop-triage-github } ' +
-       'finally { py -3 <kit-dir>/scripts/loopkit.py lock release --name triage-github } }'
 $action = New-ScheduledTaskAction -Execute "pwsh" `
-  -Argument "-NoProfile -Command $cmd" `
+  -Argument "-NoProfile -Command '<agent> run loop-triage-github'" `
   -WorkingDirectory "<repo>"
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) `
   -RepetitionInterval (New-TimeSpan -Minutes 30)
@@ -150,8 +148,9 @@ it, so a second, light job picks approvals up:
 
 1. List cards in `approved` and `sending`. If there are none, stop — this job
    does no work most of the time.
-2. Otherwise run only "Send what was approved" for those cards, under the same
-   trust boundary, then stop.
+2. Otherwise run only "Send what was approved" for GitHub thread cards (`kind`
+   `issue` or `pr` with `number > 0`), under the same trust boundary, then stop.
+   Leave `kind: "social"` and `number: 0` new-PR cards for their owning loops.
 
 That keeps the wait after an approval to about five minutes without running a
 full tick. The send check is also the right place to notice a card stuck in

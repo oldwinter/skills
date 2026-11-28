@@ -12,7 +12,7 @@ The maintainer path: `just check` (README map, skill contracts, fixture tests) a
 
 ## How to get to it (user POV)
 
-`AGENTS.md` → Verify, and README → 校验, tell a contributor to run `just check` after any change. On Windows the README notes that the first `bash` on PATH may be WSL; `just doctor` prints the resolved path so that is visible before a fixture test fails confusingly.
+`AGENTS.md` → Verify, and README → 校验, tell a contributor to run `just check` after any change. On Windows the README notes that the first `bash` on PATH may be WSL; `just doctor` prints the resolved path and warns so shell-based verification recipes don't fail confusingly.
 
 ## Driving it with just
 

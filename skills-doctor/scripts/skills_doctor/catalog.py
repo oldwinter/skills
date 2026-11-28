@@ -164,13 +164,40 @@ def load_catalog(root: Path, path: Path, discovered: dict[str, Path]) -> dict:
     return data
 
 
+def _iter_inline_code_spans(line: str) -> list[str]:
+    """Extract Markdown inline code span contents from a single line."""
+    spans: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] != "`":
+            i += 1
+            continue
+        j = i
+        while j < n and line[j] == "`":
+            j += 1
+        ticks = line[i:j]
+        close = line.find(ticks, j)
+        while close != -1 and (
+            (close > 0 and line[close - 1] == "`")
+            or (close + len(ticks) < n and line[close + len(ticks)] == "`")
+        ):
+            close = line.find(ticks, close + len(ticks))
+        if close == -1:
+            i = j
+        else:
+            spans.append(line[j:close])
+            i = close + len(ticks)
+    return spans
+
+
 def tool_mentions(root: Path, skill_dir: Path, tools: set[str] | frozenset[str]) -> dict[str, list[str]]:
-    """Collect hints, not executable instructions or inferred permissions."""
+    """Collect hints from Markdown inline code spans, not plain prose between spans."""
     resolved_root = root.resolve()
     resolved_skill = skill_dir.resolve()
     found: dict[str, list[str]] = {}
     patterns = {
-        tool: re.compile(r"`[^`\n]*(?<![\w-])" + re.escape(tool) + r"(?![\w-])[^`\n]*`")
+        tool: re.compile(r"(?<![\w-])" + re.escape(tool) + r"(?![\w-])")
         for tool in tools
     }
     md_files: list[Path] = []
@@ -189,7 +216,12 @@ def tool_mentions(root: Path, skill_dir: Path, tools: set[str] | frozenset[str])
             continue
         rel_posix = source.resolve().relative_to(resolved_root).as_posix()
         for number, line in enumerate(source.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            spans = _iter_inline_code_spans(line)
+            if not spans:
+                continue
             for tool, pattern in patterns.items():
-                if pattern.search(line) and len(found.setdefault(tool, [])) < 3:
-                    found[tool].append(f"{rel_posix}:{number}")
+                if len(found.get(tool, ())) >= 3:
+                    continue
+                if any(pattern.search(span) for span in spans):
+                    found.setdefault(tool, []).append(f"{rel_posix}:{number}")
     return found

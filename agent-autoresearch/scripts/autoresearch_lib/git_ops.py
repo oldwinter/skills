@@ -34,6 +34,15 @@ def git(
     return proc
 
 
+def git_bytes(repo: Path, *args: str) -> bytes:
+    """Run git and return raw stdout bytes (preserves non-UTF-8 file contents in patches)."""
+    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).decode("utf-8", "replace").strip()
+        raise ARError(f"git {' '.join(args)} failed: {detail}")
+    return proc.stdout
+
+
 def find_repo(path: Optional[str]) -> Path:
     start = Path(path or os.getcwd()).expanduser().resolve()
     proc = subprocess.run(

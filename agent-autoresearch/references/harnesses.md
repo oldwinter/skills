@@ -35,7 +35,7 @@ A trial blocks until measuring finishes, and each harness bounds a tool call dif
 - **Codex**: long commands keep running and are polled; a trial can block for as long as it needs.
 - **pi**: the bash tool has no default timeout.
 
-When a measurement can outlast the tool limit, use `ar trial ... --detach`, then `ar wait --timeout 500` until the verdict prints. A detached trial still holds the session lock, so no second trial can start.
+When a measurement can outlast the tool limit, use `ar trial ... --detach`, then `ar wait --timeout 500` until the verdict prints. `--detach` checks for an existing detached trial under the session lock and the background trial holds the lock while running, so no second trial can overlap.
 
 ## Permissions
 
