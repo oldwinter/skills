@@ -3,10 +3,9 @@
 
 from __future__ import annotations
 
-import importlib.machinery
-import importlib.util
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,15 +14,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOCTOR = ROOT / "scripts" / "doctor"
 RUNNER = ROOT / "scripts" / "run-skill-tests"
-
-
-def load_module(path: Path, name: str):
-    loader = importlib.machinery.SourceFileLoader(name, str(path))
-    spec = importlib.util.spec_from_loader(name, loader)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+sys.path.insert(0, str(ROOT / "scripts"))
+import skill_repo  # noqa: E402
 
 
 def fail(msg: str) -> None:
@@ -32,7 +24,7 @@ def fail(msg: str) -> None:
 
 
 def main() -> int:
-    mod = load_module(DOCTOR, "repo_doctor")
+    mod = skill_repo.load_script_module(DOCTOR, "repo_doctor")
 
     # 1. Live doctor run passes and emits deterministic rows
     ok = subprocess.run(
@@ -86,7 +78,8 @@ def main() -> int:
             if not re.search(pattern, combined, re.MULTILINE):
                 fail(f"doctor on empty PATH should {label}:\n{combined}")
 
-        # 3. CLAUDE.md fixture tests (missing, regular file WARN, wrong-target FAIL, valid symlink PASS)
+        # 3. CLAUDE.md fixture tests (missing, regular file POSIX FAIL / Windows WARN,
+        #    missing AGENTS.md FAIL, wrong-target FAIL, valid symlink PASS)
         repo_missing = tmp / "missing_claude"
         repo_missing.mkdir()
         if mod.claude_link(repo_missing)[0] != "FAIL":
@@ -96,15 +89,20 @@ def main() -> int:
         repo_regular.mkdir()
         (repo_regular / "AGENTS.md").write_text("# agents\n", encoding="utf-8")
         (repo_regular / "CLAUDE.md").write_text("# copy\n", encoding="utf-8")
-        if mod.claude_link(repo_regular)[0] != "WARN":
-            fail("regular-file CLAUDE.md should WARN")
+        if mod.claude_link(repo_regular, platform_name="posix")[0] != "FAIL":
+            fail("regular-file CLAUDE.md should FAIL on POSIX")
+        if mod.claude_link(repo_regular, platform_name="nt")[0] != "WARN":
+            fail("regular-file CLAUDE.md should WARN on Windows")
 
         repo_sym = tmp / "sym_claude"
         repo_sym.mkdir()
-        (repo_sym / "AGENTS.md").write_text("# agents\n", encoding="utf-8")
         (repo_sym / "OTHER.md").write_text("# other\n", encoding="utf-8")
         try:
             (repo_sym / "CLAUDE.md").symlink_to("OTHER.md")
+            # Missing AGENTS.md must still FAIL even if symlink target exists
+            if mod.claude_link(repo_sym)[0] != "FAIL":
+                fail("CLAUDE.md symlink when AGENTS.md is missing should FAIL")
+            (repo_sym / "AGENTS.md").write_text("# agents\n", encoding="utf-8")
             if mod.claude_link(repo_sym)[0] != "FAIL":
                 fail("CLAUDE.md symlink pointing to OTHER.md should FAIL")
             (repo_sym / "CLAUDE.md").unlink()
@@ -122,7 +120,20 @@ def main() -> int:
         if mod.is_wsl_bash("/usr/bin/bash", platform_name="posix"):
             fail("should not flag POSIX bash as WSL")
 
-        # 5. run-skill-tests rejects empty tests/ directory (prevents silent Ran 0 tests)
+        # 5. run-skill-tests: 0 suites found fails
+        repo_none = tmp / "no_suites_repo"
+        repo_none.mkdir()
+        none_run = subprocess.run(
+            [sys.executable, str(RUNNER), "--repo", str(repo_none)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if none_run.returncode == 0 or "no skill test suites found" not in none_run.stderr:
+            fail(f"run-skill-tests should fail on 0 suites:\n{none_run.stderr}")
+
+        # 6. run-skill-tests rejects empty tests/ directory (prevents silent Ran 0 tests)
         repo_empty_tests = tmp / "empty_tests_repo"
         (repo_empty_tests / "demo" / "tests").mkdir(parents=True)
         (repo_empty_tests / "demo" / "SKILL.md").write_text(
@@ -140,9 +151,13 @@ def main() -> int:
         if "0 tests discovered" not in zero_run.stderr:
             fail(f"expected '0 tests discovered' in stderr:\n{zero_run.stderr}")
 
-        # 6. run-skill-tests passes on a real test file
+        # 7. run-skill-tests ignores decoy stdout "Ran 99 tests in 0.001s" and reads real stderr count
         (repo_empty_tests / "demo" / "tests" / "test_ok.py").write_text(
-            "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertTrue(True)\n",
+            "import unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_ok(self):\n"
+            "        print('Ran 99 tests in 0.001s')\n"
+            "        self.assertTrue(True)\n",
             encoding="utf-8",
         )
         good_run = subprocess.run(
@@ -153,11 +168,68 @@ def main() -> int:
             errors="replace",
         )
         if good_run.returncode != 0 or "1/1 suites passed (1 tests)" not in good_run.stdout:
-            fail(f"run-skill-tests should pass fixture:\n{good_run.stdout}\n{good_run.stderr}")
+            fail(f"run-skill-tests should report real count (1), not stdout decoy:\n{good_run.stdout}\n{good_run.stderr}")
 
-    # 7. justfile exposes doctor recipe
+        # 8. run-skill-tests --suite accepts relative path, rejects unknown & ambiguous basenames
+        (repo_empty_tests / "nested" / "demo" / "tests").mkdir(parents=True)
+        (repo_empty_tests / "nested" / "demo" / "SKILL.md").write_text(
+            '---\nname: demo\ndescription: "nested"\n---\n', encoding="utf-8"
+        )
+        (repo_empty_tests / "nested" / "demo" / "tests" / "test_nested.py").write_text(
+            "import unittest\nclass N(unittest.TestCase):\n    def test_n(self): self.assertTrue(True)\n",
+            encoding="utf-8",
+        )
+        ambig = subprocess.run(
+            [sys.executable, str(RUNNER), "--repo", str(repo_empty_tests), "--suite", "demo"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if ambig.returncode != 2 or "ambiguous suite" not in ambig.stderr:
+            fail(f"ambiguous --suite basename should exit 2:\n{ambig.stderr}")
+
+        rel_run = subprocess.run(
+            [sys.executable, str(RUNNER), "--repo", str(repo_empty_tests), "--suite", "nested/demo"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if rel_run.returncode != 0 or "1/1 suites passed (1 tests)" not in rel_run.stdout:
+            fail(f"relative --suite path should pass:\n{rel_run.stdout}\n{rel_run.stderr}")
+
+        unk = subprocess.run(
+            [sys.executable, str(RUNNER), "--repo", str(repo_empty_tests), "--suite", "nonexistent"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if unk.returncode != 2 or "unknown suite" not in unk.stderr:
+            fail(f"unknown --suite should exit 2:\n{unk.stderr}")
+
+        # 9. run-skill-tests reports failing suite nonzero
+        (repo_empty_tests / "nested" / "demo" / "tests" / "test_nested.py").write_text(
+            "import unittest\nclass N(unittest.TestCase):\n    def test_n(self): self.fail('boom')\n",
+            encoding="utf-8",
+        )
+        fail_run = subprocess.run(
+            [sys.executable, str(RUNNER), "--repo", str(repo_empty_tests), "--suite", "nested/demo"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if fail_run.returncode == 0 or "suite failed" not in fail_run.stderr:
+            fail(f"failing suite should exit nonzero:\n{fail_run.stdout}\n{fail_run.stderr}")
+
+    # 10. justfile exposes doctor recipe (when just is installed)
+    just_bin = shutil.which("just")
+    if not just_bin:
+        fail("just executable not found on PATH")
     just_show = subprocess.run(
-        ["just", "--show", "doctor"],
+        [just_bin, "--show", "doctor"],
         cwd=str(ROOT),
         capture_output=True,
         text=True,

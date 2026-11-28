@@ -11,4 +11,4 @@ Obsidian note-taking skills.
 | `vault-moc` | Build or refresh MOC index notes from existing notes and real wikilink evidence |
 
 ## CONVENTIONS
-- Skills here are user-facing helpers; behavior lives in Markdown. `canvas-atlas` ships a read-only Python validator with tests and example canvases, `to-note` ships a stdlib Python vault locator (`scripts/find_vaults.py`), and `vault-moc` is Markdown-only.
+- Skills here are user-facing helpers; behavior lives in Markdown. `canvas-atlas` ships a read-only Python validator with tests and example canvases, `to-note` ships a stdlib Python vault locator (`scripts/find_vaults.py`) with tests, and `vault-moc` is Markdown-only.

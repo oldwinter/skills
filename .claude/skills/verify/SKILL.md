@@ -53,7 +53,7 @@ git -C "$repo" status --short           | tee "$ev/git-status.txt"
 npx --yes skills@latest --version       | tee "$ev/cli-version.txt"
 ```
 
-Worth driving when: the last `doctor` line reads `0 fail`, the resolved root is the repo you mean to prove, `head.txt` plus `git-status.txt` name the exact tree the evidence covers, and the CLI prints a version (`1.7.2` is the version this skill was proven against; any newer version re-checks the gotchas below). A `FAIL` row, a different root, or no CLI version means fix the instance before driving.
+Worth driving when: the last `doctor` line reads `0 fail`, the resolved root is the repo you mean to prove, `head.txt` plus `git-status.txt` name the exact tree the evidence covers, and the CLI prints a version (`1.9.1` is the latest version this skill was proven against; any newer version re-checks the gotchas below). A `FAIL` row, a different root, or no CLI version means fix the instance before driving.
 
 ## Drive
 
@@ -132,7 +132,7 @@ Write into `$ev`; name the proof `<stamp>` and keep `$ev` after cleanup.
 - `doctor.txt`, `head.txt`, `git-status.txt`, `cli-version.txt` — the instance the proof applies to.
 - `install.json`, `install.err`, `install-exit.txt`, `tree.txt` — the drive and its resulting filesystem state.
 - `list-shallow.txt`, `list-full-depth.txt` — discovery output.
-- `check.txt`, `check.err`, `test-skills.txt` — repo gates.
+- `check.txt`, `check.err`, `doctor.err`, `test-skills.txt`, `test-skills.err` — repo gates.
 - `notes.md` — the verdict, written last.
 
 Proof standards for this repo:
@@ -177,7 +177,7 @@ No scripts ship with this skill; the commands above are copy-paste ready. Add a 
 
 ## Gotchas
 
-- `--json` cannot be combined with `--list` on `skills` 1.7.2 (`The --json flag cannot be combined with --list.`). Use text for listing, `--json` for install.
+- `--json` cannot be combined with `--list` (`The --json flag cannot be combined with --list.`). Use text for listing, `--json` for install.
 - PowerShell wraps native stderr as `NativeCommandError` even on success. Always redirect stderr to `install.err` and trust exit codes plus files, never red console text.
 - Pass `$repo` as an absolute path: the lock file records the source relative to `$run` (`../..`), and a relative `add` path from `.scratch/verify-*` resolves to the wrong tree.
 - Shallow `--list` counts the root skills plus the harness convention roots (`.claude/skills`, `.agents/skills`, `.codex/skills`), so `verify` is listed to consumers although the repo gates prune it. `--full-depth` scans everything including hidden dirs, so `.scratch/` installs and fixtures inflate it — run listing drives first. `obsidian-skills/` is nested, so `canvas-atlas`, `to-note`, and `vault-moc` only appear with `--full-depth`. Never write the counts down — derive them from the tree per [features/list-skills.md](features/list-skills.md); they move every time a skill is added or retired.
