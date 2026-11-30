@@ -127,9 +127,6 @@ class VendorFontsTests(unittest.TestCase):
     def test_cjk_regex_in_sync_between_vendor_fonts_and_render_cjs(self) -> None:
         render_src = (SCRIPTS / "render.cjs").read_text(encoding="utf-8")
         self.assertIn(f"const CJK_RE = /{vendor_fonts.CJK.pattern}/i;", render_src)
-        # render.cjs must count only Latin faces against needsLatinSheet so a loaded CJK face
-        # cannot mask a failed Latin stylesheet.
-        self.assertIn("n: latin.length", render_src)
 
 
 class ContactSheetAndPptxTests(unittest.TestCase):
@@ -317,9 +314,13 @@ class RenderCjsTests(unittest.TestCase):
             self.assertEqual(bad_tries.returncode, 2)
             self.assertIn("must be integer", bad_tries.stderr)
 
-            # Missing Latin faces (n: 0 with fontSheet: true) triggers retry and fails
-            fail_pw = tmp / "fail_pw.cjs"
-            fail_pw.write_text(
+            # Behavioral font-check test: execute render.cjs's real page.evaluate callback
+            # against a stubbed document/location rather than returning a hardcoded dict.
+            eval_pw = tmp / "eval_pw.cjs"
+            eval_pw.write_text(
+                "const links = JSON.parse(process.env.MOCK_LINKS || '[]');\n"
+                "const faceSpecs = JSON.parse(process.env.MOCK_FACES || '[]');\n"
+                "const failOnShot = process.env.MOCK_FORBID_SHOT === '1';\n"
                 "module.exports = {\n"
                 "  chromium: {\n"
                 "    async launch() {\n"
@@ -327,9 +328,37 @@ class RenderCjsTests(unittest.TestCase):
                 "        async newPage() {\n"
                 "          return {\n"
                 "            async goto() {},\n"
-                "            async evaluate() { return { n: 0, fontSheet: true, bad: [] }; },\n"
+                "            async evaluate(fn, arg) {\n"
+                "              const prevDoc = globalThis.document;\n"
+                "              const prevLoc = globalThis.location;\n"
+                "              const fonts = faceSpecs.map((spec) => ({\n"
+                "                family: spec.family,\n"
+                "                weight: spec.weight || '400',\n"
+                "                status: spec.status || 'loaded',\n"
+                "                async load() { return this; },\n"
+                "              }));\n"
+                "              fonts.ready = Promise.resolve();\n"
+                "              globalThis.location = { href: 'file:///slide.html' };\n"
+                "              globalThis.document = {\n"
+                "                fonts,\n"
+                "                querySelectorAll(sel) {\n"
+                "                  if (sel !== 'link[rel=\"stylesheet\"]') return [];\n"
+                "                  return links.map((href) => ({\n"
+                "                    getAttribute: (name) => (name === 'href' ? href : null),\n"
+                "                  }));\n"
+                "                },\n"
+                "              };\n"
+                "              try {\n"
+                "                return await fn(arg);\n"
+                "              } finally {\n"
+                "                globalThis.document = prevDoc;\n"
+                "                globalThis.location = prevLoc;\n"
+                "              }\n"
+                "            },\n"
                 "            async waitForTimeout() {},\n"
-                "            async screenshot() { throw new Error('must not screenshot'); },\n"
+                "            async screenshot() {\n"
+                "              if (failOnShot) throw new Error('must not screenshot');\n"
+                "            },\n"
                 "            async close() {},\n"
                 "          };\n"
                 "        },\n"
@@ -340,15 +369,66 @@ class RenderCjsTests(unittest.TestCase):
                 "};\n",
                 encoding="utf-8",
             )
-            failed_fonts = subprocess.run(
-                ["node", str(render), str(slide)],
-                env=dict(env, PLAYWRIGHT_CORE=str(fail_pw), SLIDE_TRIES="1"),
-                capture_output=True,
-                text=True,
-                check=False,
+
+            def run_eval_case(links: list[str], faces: list[dict[str, str]], *, forbid_shot: bool) -> subprocess.CompletedProcess[str]:
+                import json as _json
+
+                return subprocess.run(
+                    ["node", str(render), str(slide)],
+                    env=dict(
+                        env,
+                        PLAYWRIGHT_CORE=str(eval_pw),
+                        SLIDE_TRIES="1",
+                        MOCK_LINKS=_json.dumps(links),
+                        MOCK_FACES=_json.dumps(faces),
+                        MOCK_FORBID_SHOT="1" if forbid_shot else "0",
+                    ),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+
+            # Loaded CJK face must NOT mask a failed vendored Latin stylesheet (n must count Latin only)
+            failed_fonts = run_eval_case(
+                ["fonts/g-1234567890.css"],
+                [{"family": "Noto Sans SC", "weight": "400", "status": "loaded"}],
+                forbid_shot=True,
             )
-            self.assertEqual(failed_fonts.returncode, 1)
+            self.assertEqual(failed_fonts.returncode, 1, failed_fonts.stdout + failed_fonts.stderr)
             self.assertIn("stylesheet failed", failed_fonts.stdout)
+
+            # Loaded Latin small-caps face (Cormorant SC) alongside CJK passes
+            cormorant_ok = run_eval_case(
+                ["https://fonts.googleapis.com/css2?family=Cormorant+SC:wght@600&family=Noto+Sans+SC:wght@400"],
+                [
+                    {"family": "Noto Sans SC", "weight": "400", "status": "loaded"},
+                    {"family": "Cormorant SC", "weight": "600", "status": "loaded"},
+                ],
+                forbid_shot=False,
+            )
+            self.assertEqual(cormorant_ok.returncode, 0, cormorant_ok.stdout + cormorant_ok.stderr)
+
+            # Unloaded Latin small-caps face (Cormorant SC) fails and reports the face name
+            cormorant_bad = run_eval_case(
+                ["https://fonts.googleapis.com/css2?family=Cormorant+SC:wght@600&family=Noto+Sans+SC:wght@400"],
+                [
+                    {"family": "Noto Sans SC", "weight": "400", "status": "loaded"},
+                    {"family": "Cormorant SC", "weight": "600", "status": "unloaded"},
+                ],
+                forbid_shot=True,
+            )
+            self.assertEqual(cormorant_bad.returncode, 1, cormorant_bad.stdout + cormorant_bad.stderr)
+            self.assertIn("Cormorant SC 600", cormorant_bad.stdout)
+
+            # CJK-only Google Fonts stylesheet with no Latin faces passes
+            cjk_only = run_eval_case(
+                ["https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400"],
+                [{"family": "Noto Sans SC", "weight": "400", "status": "loaded"}],
+                forbid_shot=False,
+            )
+            self.assertEqual(cjk_only.returncode, 0, cjk_only.stdout + cjk_only.stderr)
 
 
 if __name__ == "__main__":

@@ -475,6 +475,28 @@ class StaleAndDropTests(DeskTestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(self.read("123")["draft"], "recovered")
 
+        # JSON null and other non-object payloads must fail closed rather than look absent
+        for raw in ("null\n", "[1, 2]\n"):
+            with self.subTest(raw=raw.strip()):
+                corrupt_path.write_text(raw, encoding="utf-8")
+                code, _, err = self.desk_args("show", "123")
+                self.assertEqual(code, 2)
+                self.assertIn("not a JSON object", err)
+                self.assertNotIn("no card 123", err)
+                code, _, err = self.desk_args("approve", "123")
+                self.assertEqual(code, 2)
+                self.assertIn("not a JSON object", err)
+                code, _, err = self.put(card("123", draft="overwritten"))
+                self.assertEqual(code, 2)
+                self.assertIn("not a JSON object", err)
+                self.assertEqual(corrupt_path.read_text(encoding="utf-8"), raw)
+                code, _, err = run_desk_stdin(
+                    json.dumps(card("123", draft="recovered-non-object")),
+                    "--state", str(self.desk), "put", "--file", "-", "--replace",
+                )
+                self.assertEqual(code, 0, err)
+                self.assertEqual(self.read("123")["draft"], "recovered-non-object")
+
 
 class RenderTests(DeskTestCase):
     def test_render_groups_cards_and_escapes_the_draft(self) -> None:

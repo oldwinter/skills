@@ -352,6 +352,21 @@ def split_gitlab_trace(
     return round(setup_s, 1), round(work_s, 1), slow_steps
 
 
+def _expect_gitlab_list(payload: Any, endpoint: str) -> list[Any]:
+    if payload is None:
+        return []
+    if isinstance(payload, dict):
+        detail = payload.get("message") or payload.get("error_description") or payload.get("error")
+        if detail is not None:
+            raise SystemExit(f"glab api {endpoint} returned an error: {detail}")
+        raise SystemExit(f"glab api {endpoint} returned unexpected JSON object instead of a list")
+    if not isinstance(payload, list):
+        raise SystemExit(
+            f"glab api {endpoint} returned unexpected {type(payload).__name__} instead of a list"
+        )
+    return payload
+
+
 def completed_gitlab_pipelines(
     project: str,
     host: str | None,
@@ -364,10 +379,13 @@ def completed_gitlab_pipelines(
     for page in range(1, MAX_JOB_PAGES + 1):
         if len(pipelines) >= limit:
             break
-        batch = glab_fn(f"projects/{project}/pipelines?per_page=100&page={page}", host=host)
-        if not isinstance(batch, list) or not batch:
+        path = f"projects/{project}/pipelines?per_page=100&page={page}"
+        batch = _expect_gitlab_list(glab_fn(path, host=host), path)
+        if not batch:
             break
         for pipe in batch:
+            if not isinstance(pipe, dict):
+                continue
             if pipe.get("status") in GITLAB_COMPLETED_STATUSES:
                 pipelines.append(pipe)
                 if len(pipelines) >= limit:
@@ -383,11 +401,11 @@ def _fetch_gitlab_pipeline_jobs(
     host: str | None,
     glab: Callable[..., Any],
 ) -> list[dict[str, Any]]:
-    def fetch_page(page: int) -> list[dict[str, Any]]:
-        payload = glab(f"projects/{project}/pipelines/{pid}/jobs?per_page=100&page={page}", host=host)
-        return payload if isinstance(payload, list) else []
+    def fetch_page(page: int) -> list[Any]:
+        path = f"projects/{project}/pipelines/{pid}/jobs?per_page=100&page={page}"
+        return _expect_gitlab_list(glab(path, host=host), path)
 
-    return _paginate_100(fetch_page)
+    return [job for job in _paginate_100(fetch_page) if isinstance(job, dict)]
 
 
 def collate_gitlab(
@@ -404,6 +422,8 @@ def collate_gitlab(
     steps: dict[str, list[float]] = defaultdict(list)
     sampled: dict[str, int] = defaultdict(int)
     for pipe in pipelines:
+        if not isinstance(pipe, dict):
+            continue
         pid = pipe.get("id")
         if pid is None:
             continue

@@ -64,7 +64,7 @@ def is_hidden_name(name: str) -> bool:
 
 
 def _walk_public(repo: Path, *, prune_skill_subdirs: bool = False) -> Iterator[tuple[Path, list[str]]]:
-    """Walk publishable directories under repo, pruning hidden trees and __pycache__."""
+    """Walk publishable directories under repo, pruning hidden trees and SKIP_DIR_NAMES."""
     for dirpath, dirnames, filenames in os.walk(repo):
         dirnames[:] = sorted(
             name for name in dirnames if not is_hidden_name(name) and name not in SKIP_DIR_NAMES
@@ -78,7 +78,7 @@ def _walk_public(repo: Path, *, prune_skill_subdirs: bool = False) -> Iterator[t
 
 
 def iter_public_files(repo: Path) -> Iterator[Path]:
-    """Yield publishable files under repo, pruning hidden trees and __pycache__."""
+    """Yield publishable files under repo, pruning hidden trees and SKIP_DIR_NAMES."""
     for current, filenames in _walk_public(repo):
         for filename in filenames:
             yield current / filename
@@ -533,28 +533,43 @@ def _parse_inline_destination(text: str, pos: int) -> tuple[str | None, int]:
     return None, pos
 
 
+def _paragraph_start(prose: str, close_idx: int) -> int:
+    """Return the start offset of the Markdown paragraph containing `close_idx`."""
+    nl = prose.rfind("\n", 0, close_idx)
+    while nl != -1:
+        prev_nl = prose.rfind("\n", 0, nl)
+        if not prose[prev_nl + 1 : nl].strip(" \t\r"):
+            return nl + 1
+        nl = prev_nl
+    return 0
+
+
+def _is_backslash_escaped(text: str, idx: int, floor: int = 0) -> bool:
+    """Return True when `text[idx]` is preceded by an odd number of backslashes."""
+    bs = 0
+    j = idx - 1
+    while j >= floor and text[j] == "\\":
+        bs += 1
+        j -= 1
+    return bs % 2 == 1
+
+
 def _has_matching_open_bracket(prose: str, close_idx: int) -> bool:
     """Return True if `]` at `close_idx` closes a `[` within the same Markdown paragraph."""
-    para_break = prose.rfind("\n\n", 0, close_idx)
-    para_start = 0 if para_break == -1 else para_break + 2
+    para_start = _paragraph_start(prose, close_idx)
+    if _is_backslash_escaped(prose, close_idx, para_start):
+        return False
     depth = 0
     k = close_idx - 1
     while k >= para_start:
         ch = prose[k]
-        if ch in ("[", "]"):
-            # Ignore backslash-escaped brackets (`\[` / `\]`).
-            bs = 0
-            j = k - 1
-            while j >= para_start and prose[j] == "\\":
-                bs += 1
-                j -= 1
-            if bs % 2 == 0:
-                if ch == "]":
-                    depth += 1
-                elif depth == 0:
-                    return True
-                else:
-                    depth -= 1
+        if ch in ("[", "]") and not _is_backslash_escaped(prose, k, para_start):
+            if ch == "]":
+                depth += 1
+            elif depth == 0:
+                return True
+            else:
+                depth -= 1
         k -= 1
     return False
 
