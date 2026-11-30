@@ -23,7 +23,7 @@ EXIT_USAGE = 2
 EXIT_STATE = 3
 
 DEFAULT_TRUSTED_LOGINS: tuple[str, ...] = ("coderabbitai[bot]",)
-REPO_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+REPO_NAME_RE = re.compile(r"^(?!\.\.?/)[A-Za-z0-9_.-]+/(?!\.\.?$)[A-Za-z0-9_.-]+$")
 
 LOOP_DEFAULTS: dict[str, dict] = {
     "triage-github": {"interval": "30m", "enabled": True},

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests for desk.py: the card lifecycle, the human gate and the rendered page.
 
 Standard library only, no network. Every test drives the CLI in a throwaway
@@ -449,6 +448,32 @@ class StaleAndDropTests(DeskTestCase):
         code, _, err = self.desk_args("show", "nope")
         self.assertEqual(code, 2)
         self.assertIn("no card nope", err)
+
+    def test_corrupt_card_refuses_silent_overwrite_and_reports_unreadable(self) -> None:
+        corrupt_path = self.desk / "123.json"
+        corrupt_path.write_text('{"id": "123", "status": "approved", ', encoding="utf-8")
+
+        # show and approve report unreadable JSON rather than claiming the card is absent
+        code, _, err = self.desk_args("show", "123")
+        self.assertEqual(code, 2)
+        self.assertIn("unreadable", err)
+        code, _, err = self.desk_args("approve", "123")
+        self.assertEqual(code, 2)
+        self.assertIn("unreadable", err)
+
+        # put without --replace must not silently clobber a corrupt card file
+        code, _, err = self.put(card("123", draft="overwritten"))
+        self.assertEqual(code, 2)
+        self.assertIn("unreadable", err)
+        self.assertIn("approved", corrupt_path.read_text(encoding="utf-8"))
+
+        # put --replace explicitly recovers the corrupt file
+        code, _, err = run_desk_stdin(
+            json.dumps(card("123", draft="recovered")),
+            "--state", str(self.desk), "put", "--file", "-", "--replace",
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.read("123")["draft"], "recovered")
 
 
 class RenderTests(DeskTestCase):

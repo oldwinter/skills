@@ -194,7 +194,7 @@ class Lock:
                     continue
                 raise LockContentionError(
                     f"another controller command (pid {pid}) is running in this session; wait for it to finish"
-                )
+                ) from None
         raise LockContentionError(f"could not acquire {self.path}")
 
     def _stale(self) -> bool:

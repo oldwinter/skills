@@ -364,8 +364,8 @@ def completed_gitlab_pipelines(
     for page in range(1, MAX_JOB_PAGES + 1):
         if len(pipelines) >= limit:
             break
-        batch = glab_fn(f"projects/{project}/pipelines?per_page=100&page={page}", host=host) or []
-        if not batch:
+        batch = glab_fn(f"projects/{project}/pipelines?per_page=100&page={page}", host=host)
+        if not isinstance(batch, list) or not batch:
             break
         for pipe in batch:
             if pipe.get("status") in GITLAB_COMPLETED_STATUSES:
@@ -384,7 +384,8 @@ def _fetch_gitlab_pipeline_jobs(
     glab: Callable[..., Any],
 ) -> list[dict[str, Any]]:
     def fetch_page(page: int) -> list[dict[str, Any]]:
-        return glab(f"projects/{project}/pipelines/{pid}/jobs?per_page=100&page={page}", host=host) or []
+        payload = glab(f"projects/{project}/pipelines/{pid}/jobs?per_page=100&page={page}", host=host)
+        return payload if isinstance(payload, list) else []
 
     return _paginate_100(fetch_page)
 

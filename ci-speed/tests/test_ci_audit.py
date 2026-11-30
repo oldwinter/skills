@@ -237,6 +237,16 @@ class CollationAndPaginationTests(unittest.TestCase):
         self.assertEqual(pipes, [])
         self.assertEqual(len(pages_seen), 3)
 
+    def test_gitlab_pagination_handles_non_list_payloads_safely(self) -> None:
+        self.assertEqual(
+            ci_audit.completed_gitlab_pipelines("g%2Fp", None, 5, glab=lambda *a, **k: {"message": "404"}),
+            [],
+        )
+        collated = ci_audit.collate_gitlab(
+            "g%2Fp", [{"id": 1}], self.pattern, glab=lambda *a, **k: {"message": "error"}
+        )
+        self.assertEqual(collated["jobs"], {})
+
 
 class GitLabHelpersTests(unittest.TestCase):
     def setUp(self) -> None:

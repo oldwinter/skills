@@ -127,6 +127,9 @@ class VendorFontsTests(unittest.TestCase):
     def test_cjk_regex_in_sync_between_vendor_fonts_and_render_cjs(self) -> None:
         render_src = (SCRIPTS / "render.cjs").read_text(encoding="utf-8")
         self.assertIn(f"const CJK_RE = /{vendor_fonts.CJK.pattern}/i;", render_src)
+        # render.cjs must count only Latin faces against needsLatinSheet so a loaded CJK face
+        # cannot mask a failed Latin stylesheet.
+        self.assertIn("n: latin.length", render_src)
 
 
 class ContactSheetAndPptxTests(unittest.TestCase):
@@ -313,6 +316,39 @@ class RenderCjsTests(unittest.TestCase):
             )
             self.assertEqual(bad_tries.returncode, 2)
             self.assertIn("must be integer", bad_tries.stderr)
+
+            # Missing Latin faces (n: 0 with fontSheet: true) triggers retry and fails
+            fail_pw = tmp / "fail_pw.cjs"
+            fail_pw.write_text(
+                "module.exports = {\n"
+                "  chromium: {\n"
+                "    async launch() {\n"
+                "      return {\n"
+                "        async newPage() {\n"
+                "          return {\n"
+                "            async goto() {},\n"
+                "            async evaluate() { return { n: 0, fontSheet: true, bad: [] }; },\n"
+                "            async waitForTimeout() {},\n"
+                "            async screenshot() { throw new Error('must not screenshot'); },\n"
+                "            async close() {},\n"
+                "          };\n"
+                "        },\n"
+                "        async close() {},\n"
+                "      };\n"
+                "    },\n"
+                "  },\n"
+                "};\n",
+                encoding="utf-8",
+            )
+            failed_fonts = subprocess.run(
+                ["node", str(render), str(slide)],
+                env=dict(env, PLAYWRIGHT_CORE=str(fail_pw), SLIDE_TRIES="1"),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(failed_fonts.returncode, 1)
+            self.assertIn("stylesheet failed", failed_fonts.stdout)
 
 
 if __name__ == "__main__":

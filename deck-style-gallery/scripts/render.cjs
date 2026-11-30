@@ -109,7 +109,7 @@ const TRIES = positiveInt(process.env.SLIDE_TRIES, 6, 'SLIDE_TRIES');
             await Promise.all(latin.map(x => x.load().catch(() => null)));
             await document.fonts.ready;
             const bad = latin.filter(x => x.status !== 'loaded').map(x => `${x.family} ${x.weight}`);
-            return { n: faces.length, fontSheet: needsLatinSheet, bad: [...new Set(bad)] };
+            return { n: latin.length, fontSheet: needsLatinSheet, bad: [...new Set(bad)] };
           }, cjkSource);
           if ((r.fontSheet && r.n === 0) || r.bad.length) {
             console.log(`${f} try ${i}: fonts missing ${r.n === 0 ? '(stylesheet failed)' : r.bad.join(', ')}`);

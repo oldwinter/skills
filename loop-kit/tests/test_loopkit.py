@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests for loopkit.py: init, doctor, status, config and the tick lock.
 
 Standard library only, no network, no ``gh``. Each test builds a throwaway git
@@ -580,9 +579,24 @@ class UnitTests(unittest.TestCase):
             "https://github.com/owner/myapp",
             "git@github.com:owner/myapp.git",
             "ssh://git@github.com/owner/myapp.git",
+            "owner/myapp",
+            "owner/.github",
         ):
-            self.assertEqual(loopkit.parse_remote(url), "owner/myapp", url)
-        for url in ("", "not a url", "https://github.com/owner", "D:/repos/myapp", "C:\\repos\\myapp", "/tmp/myapp", "../myapp"):
+            expected = "owner/.github" if url == "owner/.github" else "owner/myapp"
+            self.assertEqual(loopkit.parse_remote(url), expected, url)
+        for url in (
+            "",
+            "not a url",
+            "https://github.com/owner",
+            "D:/repos/myapp",
+            "C:\\repos\\myapp",
+            "/tmp/myapp",
+            "../myapp",
+            "../..",
+            "./repo",
+            "owner/..",
+            "owner/.",
+        ):
             self.assertIsNone(loopkit.parse_remote(url), url)
 
     def test_cron_for_interval(self) -> None:
