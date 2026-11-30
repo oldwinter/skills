@@ -29,7 +29,7 @@ YAML_KEY_RE = re.compile(r"^( *)([A-Za-z0-9_-]+):(?:[ \t]+(.*))?$")
 BLOCK_SCALAR_RE = re.compile(r"^[>|][+-]?\d*[+-]?$")
 DESCRIPTION_LIMIT = 1024
 YAML_INDICATORS = frozenset({"[", "{", "*", "&", "!", "%", "@", "`"})
-SKIP_DIR_NAMES = frozenset({"__pycache__"})
+SKIP_DIR_NAMES = frozenset({"__pycache__", "node_modules"})
 
 # ADR-001: Per-skill self-containment. Only the loop-* bundle shares sibling
 # relative links into ../loop-kit/; all other published skills are standalone.
@@ -533,8 +533,34 @@ def _parse_inline_destination(text: str, pos: int) -> tuple[str | None, int]:
     return None, pos
 
 
+def _has_matching_open_bracket(prose: str, close_idx: int) -> bool:
+    """Return True if `]` at `close_idx` closes a `[` within the same Markdown paragraph."""
+    para_break = prose.rfind("\n\n", 0, close_idx)
+    para_start = 0 if para_break == -1 else para_break + 2
+    depth = 0
+    k = close_idx - 1
+    while k >= para_start:
+        ch = prose[k]
+        if ch in ("[", "]"):
+            # Ignore backslash-escaped brackets (`\[` / `\]`).
+            bs = 0
+            j = k - 1
+            while j >= para_start and prose[j] == "\\":
+                bs += 1
+                j -= 1
+            if bs % 2 == 0:
+                if ch == "]":
+                    depth += 1
+                elif depth == 0:
+                    return True
+                else:
+                    depth -= 1
+        k -= 1
+    return False
+
+
 def iter_markdown_link_targets(prose: str) -> Iterator[str]:
-    """Yield inline link/image destinations (including nested `[![a](img)](href)`) and reference defs."""
+    """Yield inline link/image destinations (including nested/multiline links) and reference defs."""
     # Reference-style link definitions: `[id]: target`
     for line in prose.splitlines():
         m = REF_LINK_DEF_RE.match(line)
@@ -543,16 +569,15 @@ def iter_markdown_link_targets(prose: str) -> Iterator[str]:
             if target:
                 yield target
 
-    # Inline links `[...](...)`, handling nested brackets such as `[![alt](img)](doc)`
+    # Inline links `[...](...)`, handling nested brackets (`[![alt](img)](doc)`)
+    # and multi-line link labels within the same paragraph.
     n = len(prose)
     i = 0
     while i < n:
         idx = prose.find("](", i)
         if idx == -1:
             break
-        # Verify there is a matching '[' earlier on the same line (ignoring escaped/broken text)
-        line_start = prose.rfind("\n", 0, idx) + 1
-        if "[" in prose[line_start:idx]:
+        if _has_matching_open_bracket(prose, idx):
             dest, next_pos = _parse_inline_destination(prose, idx + 2)
             if dest is not None:
                 yield dest
