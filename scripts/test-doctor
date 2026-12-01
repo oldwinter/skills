@@ -248,6 +248,40 @@ def main() -> int:
         if syntax_run.returncode == 0 or "suite failed" not in syntax_run.stderr or "0 tests discovered" in syntax_run.stderr:
             fail(f"syntax-error suite should report 'suite failed', not '0 tests discovered':\n{syntax_run.stderr}")
 
+        # 9b. run-skill-tests validates --timeout and reports timed-out suites cleanly
+        bad_to = subprocess.run(
+            [sys.executable, str(RUNNER), "--repo", str(repo_empty_tests), "--timeout", "0"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if bad_to.returncode != 2 or "--timeout" not in bad_to.stderr:
+            fail(f"non-positive --timeout should exit 2:\n{bad_to.stderr}")
+
+        (repo_empty_tests / "nested" / "demo" / "tests" / "test_nested.py").write_text(
+            "import time, unittest\nclass S(unittest.TestCase):\n    def test_slow(self): time.sleep(5)\n",
+            encoding="utf-8",
+        )
+        slow_run = subprocess.run(
+            [
+                sys.executable,
+                str(RUNNER),
+                "--repo",
+                str(repo_empty_tests),
+                "--suite",
+                "nested/demo",
+                "--timeout",
+                "0.5",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if slow_run.returncode == 0 or "timed out after" not in slow_run.stderr:
+            fail(f"hanging suite should fail with timeout message:\n{slow_run.stdout}\n{slow_run.stderr}")
+
     # 10. justfile exposes doctor recipe (when just is installed)
     just_bin = shutil.which("just")
     if not just_bin:

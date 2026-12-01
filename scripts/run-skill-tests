@@ -12,6 +12,7 @@ any discovered suite runs 0 tests (preventing silent vacuous passes).
 from __future__ import annotations
 
 import argparse
+import math
 import re
 import subprocess
 import sys
@@ -21,19 +22,30 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import skill_repo  # noqa: E402
 
 RAN_RE = re.compile(r"^Ran\s+(\d+)\s+test(?:s)?\s+in\s+([0-9.]+s)", re.MULTILINE)
+DEFAULT_TIMEOUT_SECONDS = 300.0
 
 
-def run_suite(repo: Path, test_dir: Path) -> tuple[bool, int, str, str, int]:
-    """Run one skill's unittest suite and return `(ok, test_count, elapsed, output, returncode)`."""
+def run_suite(
+    repo: Path, test_dir: Path, *, timeout: float = DEFAULT_TIMEOUT_SECONDS
+) -> tuple[bool, int, str, str, int, bool]:
+    """Run one skill's unittest suite and return `(ok, test_count, elapsed, output, returncode, timed_out)`."""
     rel = test_dir.relative_to(repo).as_posix()
-    proc = subprocess.run(
-        [sys.executable, "-m", "unittest", "discover", "-s", rel, "-q"],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "unittest", "discover", "-s", rel, "-q"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        out_raw = exc.stdout or ""
+        err_raw = exc.stderr or ""
+        out_s = out_raw.decode("utf-8", "replace") if isinstance(out_raw, bytes) else str(out_raw)
+        err_s = err_raw.decode("utf-8", "replace") if isinstance(err_raw, bytes) else str(err_raw)
+        return False, 0, f"{timeout:g}s", (out_s + err_s).strip(), -1, True
     # unittest always writes its `Ran N tests in Xs` summary to stderr; taking
     # the last match on stderr prevents test stdout from shadowing the count.
     matches = list(RAN_RE.finditer(proc.stderr))
@@ -42,7 +54,7 @@ def run_suite(repo: Path, test_dir: Path) -> tuple[bool, int, str, str, int]:
     elapsed = match.group(2) if match else "0.000s"
     ok = proc.returncode == 0 and count > 0
     combined = (proc.stdout + proc.stderr).strip()
-    return ok, count, elapsed, combined, proc.returncode
+    return ok, count, elapsed, combined, proc.returncode, False
 
 
 def select_suites(repo: Path, suites: list[Path], requested: list[str]) -> tuple[list[Path], list[str]]:
@@ -78,6 +90,7 @@ def select_suites(repo: Path, suites: list[Path], requested: list[str]) -> tuple
 
 
 def main(argv: list[str] | None = None) -> int:
+    skill_repo.reconfigure_stdio()
     parser = argparse.ArgumentParser(description="Discover and execute published skill test suites.")
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument(
@@ -85,7 +98,17 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         help="Run only the named skill suite(s) (skill name or repo-relative skill path)",
     )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=DEFAULT_TIMEOUT_SECONDS,
+        help=f"Per-suite timeout in seconds (default {DEFAULT_TIMEOUT_SECONDS:g})",
+    )
     args = parser.parse_args(argv)
+
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        print(f"run-skill-tests: --timeout must be a positive finite number (got {args.timeout})", file=sys.stderr)
+        return 2
 
     repo = args.repo.resolve()
     suites = skill_repo.discover_skill_test_dirs(repo)
@@ -104,15 +127,20 @@ def main(argv: list[str] | None = None) -> int:
     failures = 0
     for test_dir in suites:
         rel = test_dir.relative_to(repo).as_posix()
-        ok, count, elapsed, output, returncode = run_suite(repo, test_dir)
+        ok, count, elapsed, output, returncode, timed_out = run_suite(
+            repo, test_dir, timeout=args.timeout
+        )
         total_tests += count
         if ok:
             print(f"PASS  {rel:<40} Ran {count} tests in {elapsed}")
         else:
             failures += 1
-            # Python 3.9-3.11 exits 0 on 0 tests; Python 3.12+ exits 5 with "NO TESTS RAN".
-            no_tests = count == 0 and (returncode == 0 or (returncode == 5 and "NO TESTS RAN" in output))
-            reason = "0 tests discovered" if no_tests else "suite failed"
+            if timed_out:
+                reason = f"timed out after {args.timeout:g}s"
+            else:
+                # Python 3.9-3.11 exits 0 on 0 tests; Python 3.12+ exits 5 with "NO TESTS RAN".
+                no_tests = count == 0 and (returncode == 0 or (returncode == 5 and "NO TESTS RAN" in output))
+                reason = "0 tests discovered" if no_tests else "suite failed"
             print(f"FAIL  {rel:<40} ({reason})", file=sys.stderr)
             if output:
                 print(output, file=sys.stderr)

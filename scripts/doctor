@@ -109,6 +109,12 @@ def checks(repo: Path | None = None) -> list[tuple[str, str, str]]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     args = sys.argv[1:] if argv is None else argv
     repo = Path(args[0]).resolve() if args else Path(__file__).resolve().parent.parent
     rows = checks(repo)
