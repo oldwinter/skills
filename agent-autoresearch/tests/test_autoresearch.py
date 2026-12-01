@@ -761,6 +761,38 @@ class ParseMetricsTest(unittest.TestCase):
         with self.assertRaises(autoresearch.ARError):
             relay._render_agent_cmd("agent -p {prompt}", prompt_file, "line1\nline2", platform_name="nt")
 
+    def test_render_html_escapes_direction_commit_and_status(self) -> None:
+        from autoresearch_lib import report, state as state_mod
+
+        st = state_mod.replay(
+            [
+                {
+                    "type": "config",
+                    "goal": "g",
+                    "branch": "b",
+                    "measure": "m",
+                    "metric": {"name": "score", "direction": '<img src=x onerror=alert("dir")>'},
+                },
+                {"type": "baseline", "commit": "0000000", "metric": 10.0},
+                {
+                    "type": "trial",
+                    "run": 1,
+                    "status": '" onclick="x',
+                    "metric": 9.0,
+                    "best_before": 10.0,
+                    "commit": "<svg>ab",
+                    "description": "desc",
+                },
+            ]
+        )
+        rendered = report.render_html(st, "ideas")
+        self.assertNotIn('<img src=x onerror=alert("dir")>', rendered)
+        self.assertIn("&lt;img src=x onerror=alert(&quot;dir&quot;)&gt;", rendered)
+        self.assertNotIn("<code><svg>ab</code>", rendered)
+        self.assertIn("<code>&lt;svg&gt;ab</code>", rendered)
+        self.assertNotIn('class="" onclick="x"', rendered)
+        self.assertIn("&quot; onclick=&quot;x", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

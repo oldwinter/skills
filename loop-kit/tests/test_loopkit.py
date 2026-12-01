@@ -839,6 +839,39 @@ class UnitTests(unittest.TestCase):
                 self.assertIn("FAIL lessons file", out)
                 self.assertIn("FAIL rules file", out)
                 self.assertIn("FAIL AGENTS.md block", out)
+
+                # NUL bytes and non-string path config values must fail cleanly without unhandled ValueError
+                for bad_paths in (
+                    {
+                        "lessonsPath": "a\x00b.md",
+                        "rulesPath": "r\x00.md",
+                        "agentsPath": "AGENTS\x00.md",
+                    },
+                    {
+                        "lessonsPath": ["../escape.md"],
+                        "rulesPath": 123,
+                        "agentsPath": {"path": "AGENTS.md"},
+                    },
+                ):
+                    with self.subTest(bad_paths=bad_paths):
+                        (repo / ".loop" / "config.json").write_text(
+                            json.dumps({"repo": "owner/app", "stateDir": str(state), **bad_paths}),
+                            encoding="utf-8",
+                        )
+                        code, out, _ = run_loopkit("--repo-root", str(repo), "doctor", "--suite-root", str(suite))
+                        self.assertEqual(code, 1)
+                        self.assertIn("FAIL lessons file", out)
+                        self.assertIn("FAIL rules file", out)
+                        self.assertIn("FAIL AGENTS.md block", out)
+
+                        code, _, err = run_loopkit(
+                            "--repo-root", str(repo), "init",
+                            "--repo", "owner/app",
+                            "--state-dir", str(state),
+                            "--suite-root", str(suite),
+                        )
+                        self.assertEqual(code, 2, (bad_paths, err))
+                        self.assertFalse((repo / "['../escape.md']").exists())
             finally:
                 loopkit.run_gh = real_gh
 

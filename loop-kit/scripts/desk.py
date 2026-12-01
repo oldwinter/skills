@@ -157,13 +157,17 @@ def card_path(desk: Path, card_id: str) -> Path:
     return Path(desk) / f"{safe}.json"
 
 
+def _is_valid_card_id(raw_id: object) -> bool:
+    return isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool) and bool(str(raw_id).strip())
+
+
 def normalize_card(raw: object) -> dict:
     if not isinstance(raw, dict):
         raise UsageError("a card must be a JSON object")
     card = dict(CARD_DEFAULTS)
     card.update(raw)
-    if not card.get("id"):
-        raise UsageError("a card needs an id")
+    if not _is_valid_card_id(card.get("id")):
+        raise UsageError("a card needs a non-empty string or integer id")
     # Validate id filename token early
     loop_common.sanitize_filename_token(str(card["id"]), label="card id")
     if card["kind"] not in KINDS:
@@ -248,8 +252,7 @@ def _iter_card_files(desk: Path, statuses: tuple[str, ...] | None = None) -> lis
         payload = lockfile.read_json(path)
         if not isinstance(payload, dict):
             continue
-        raw_id = payload.get("id")
-        if not isinstance(raw_id, (str, int)) or isinstance(raw_id, bool) or not str(raw_id).strip():
+        if not _is_valid_card_id(payload.get("id")):
             continue
         if statuses is not None and payload.get("status") not in statuses:
             continue

@@ -578,6 +578,21 @@ class GcTests(DeskTestCase):
         self.assertTrue((self.desk / "archive" / "renamed.json").is_file())
         self.assertTrue((self.desk / "stray-empty.json").is_file())
 
+    def test_put_rejects_non_scalar_or_boolean_card_ids(self) -> None:
+        for bad_id in (True, False, ["a"], {"k": "v"}, "", "   ", None):
+            with self.subTest(bad_id=bad_id):
+                code, _, err = self.put({"id": bad_id, "draft": "nope"})
+                self.assertEqual(code, 2, (bad_id, err))
+                self.assertIn("string or integer id", err)
+        self.assertEqual(list(self.desk.glob("*.json")), [])
+
+        # Valid string and integer IDs round-trip cleanly through put and list.
+        code, _, err = self.put([card("ok-1"), {"id": 42, "draft": "numeric"}])
+        self.assertEqual(code, 0, err)
+        code, out, err = self.desk_args("list", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(sorted(str(item["id"]) for item in json.loads(out)), ["42", "ok-1"])
+
 
 class DeskLocationTests(unittest.TestCase):
     def test_state_defaults_to_the_repo_config(self) -> None:

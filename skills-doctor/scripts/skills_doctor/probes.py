@@ -236,10 +236,11 @@ class Probes:
         if remote.code:
             return failed(remote)
         value = remote.stdout.strip()
+        scp = re.fullmatch(r"(?:[^/@:\s\\]+@)?([^/@:\s\\]+):.+", value)
         if "://" in value:
             host = hostname(value)
-        elif ":" in value and not value.startswith(("/", "\\")) and not re.match(r"^[A-Za-z]:", value):
-            host = value.split(":", 1)[0].split("@")[-1] or None
+        elif scp and not re.match(r"^[A-Za-z]:", value):
+            host = scp.group(1)
         else:
             host = None
         if not host or host.lower() != expected_lower:

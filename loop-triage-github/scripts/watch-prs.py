@@ -184,11 +184,19 @@ def _expect_dict(payload: Any, label: str) -> dict[str, Any]:
 
 
 def _expect_list(payload: Any, label: str) -> list[Any]:
-    if payload is None:
-        return []
     if not isinstance(payload, list):
         raise GhError(f"{label}: expected JSON array, got {type(payload).__name__}")
     return payload
+
+
+def _expect_list_field(obj: dict[str, Any], field: str, label: str) -> list[Any]:
+    if field not in obj or not isinstance(obj[field], list):
+        msg = obj.get("message") or obj.get("error")
+        if isinstance(msg, str) and msg.strip():
+            raise GhError(f"{label}: {msg.strip()}")
+        got = "missing" if field not in obj else type(obj[field]).__name__
+        raise GhError(f"{label}: expected JSON array at {field!r}, got {got}")
+    return obj[field]
 
 
 def check(
@@ -228,7 +236,9 @@ def check(
     )
     for commit in commits_payload:
         if not isinstance(commit, dict):
-            continue
+            raise GhError(
+                f"pulls/{number}/commits: expected commit object, got {type(commit).__name__}"
+            )
         sha = str(commit.get("sha") or "")
         author_obj = commit.get("author")
         # Trust boundary: verify ownership strictly by GitHub API login, never by git author text.
@@ -262,11 +272,14 @@ def check(
             gh_json(f"repos/{repo}/commits/{head}/check-runs?per_page=100"),
             f"commits/{head[:9]}/check-runs",
         )
-        runs = [
-            r
-            for r in _expect_list(checks_obj.get("check_runs"), f"commits/{head[:9]}/check-runs.check_runs")
-            if isinstance(r, dict)
-        ]
+        raw_runs = _expect_list_field(checks_obj, "check_runs", f"commits/{head[:9]}/check-runs")
+        runs: list[dict[str, Any]] = []
+        for run in raw_runs:
+            if not isinstance(run, dict):
+                raise GhError(
+                    f"commits/{head[:9]}/check-runs: expected check_run object, got {type(run).__name__}"
+                )
+            runs.append(run)
         if runs and all(r.get("status") == "completed" for r in runs) and f"ci:{head}" not in done:
             done.add(f"ci:{head}")
             failing = sorted(r.get("name") or "?" for r in runs if r.get("conclusion") in RED)
@@ -280,11 +293,14 @@ def check(
             gh_json(f"repos/{repo}/commits/{head}/status"),
             f"commits/{head[:9]}/status",
         )
-        statuses = [
-            s
-            for s in _expect_list(status_obj.get("statuses"), f"commits/{head[:9]}/status.statuses")
-            if isinstance(s, dict)
-        ]
+        raw_statuses = _expect_list_field(status_obj, "statuses", f"commits/{head[:9]}/status")
+        statuses: list[dict[str, Any]] = []
+        for item in raw_statuses:
+            if not isinstance(item, dict):
+                raise GhError(
+                    f"commits/{head[:9]}/status: expected status object, got {type(item).__name__}"
+                )
+            statuses.append(item)
         for status in statuses:
             ctx = status.get("context")
             if ctx not in contexts:

@@ -141,7 +141,7 @@ def load_catalog(root: Path, path: Path, discovered: dict[str, Path]) -> dict:
         if entrypoint not in spec["sources"]:
             raise CatalogError(f"Skill entrypoint missing from evidence: {name}")
         for source in spec["sources"]:
-            if not isinstance(source, str) or not source.strip():
+            if not isinstance(source, str) or not source.strip() or "\0" in source:
                 raise CatalogError(f"Invalid evidence source: {name}")
             src_path = Path(source)
             if (
@@ -152,7 +152,10 @@ def load_catalog(root: Path, path: Path, discovered: dict[str, Path]) -> dict:
                 or ".." in src_path.parts
             ):
                 raise CatalogError(f"Evidence source must be a relative path inside the repository: {name}")
-            resolved = (resolved_root / src_path).resolve()
+            try:
+                resolved = (resolved_root / src_path).resolve()
+            except (OSError, ValueError) as exc:
+                raise CatalogError(f"Invalid evidence source: {name}") from exc
             if not resolved.is_relative_to(resolved_root) or not resolved.is_file():
                 raise CatalogError(f"Missing or external evidence source: {name}")
             if resolved.suffix.lower() != ".md":

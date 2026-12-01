@@ -6,9 +6,11 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +23,32 @@ import skill_repo  # noqa: E402
 def fail(msg: str) -> None:
     print(f"test-doctor: {msg}", file=sys.stderr)
     raise SystemExit(1)
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return exit_code.value == STILL_ACTIVE
+            return False
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
 
 
 def main() -> int:
@@ -248,7 +276,7 @@ def main() -> int:
         if syntax_run.returncode == 0 or "suite failed" not in syntax_run.stderr or "0 tests discovered" in syntax_run.stderr:
             fail(f"syntax-error suite should report 'suite failed', not '0 tests discovered':\n{syntax_run.stderr}")
 
-        # 9b. run-skill-tests validates --timeout and reports timed-out suites cleanly
+        # 9b. run-skill-tests validates --timeout, reports timeouts cleanly, and reaps grandchildren
         bad_to = subprocess.run(
             [sys.executable, str(RUNNER), "--repo", str(repo_empty_tests), "--timeout", "0"],
             capture_output=True,
@@ -259,28 +287,60 @@ def main() -> int:
         if bad_to.returncode != 2 or "--timeout" not in bad_to.stderr:
             fail(f"non-positive --timeout should exit 2:\n{bad_to.stderr}")
 
+        pid_file = repo_empty_tests / "grandchild.pid"
         (repo_empty_tests / "nested" / "demo" / "tests" / "test_nested.py").write_text(
-            "import time, unittest\nclass S(unittest.TestCase):\n    def test_slow(self): time.sleep(5)\n",
+            "import os, pathlib, subprocess, sys, time, unittest\n"
+            "class S(unittest.TestCase):\n"
+            "    def test_slow(self):\n"
+            "        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+            "        pathlib.Path(os.environ['GRANDCHILD_PID_FILE']).write_text(str(child.pid), encoding='utf-8')\n"
+            "        time.sleep(30)\n",
             encoding="utf-8",
         )
-        slow_run = subprocess.run(
-            [
-                sys.executable,
-                str(RUNNER),
-                "--repo",
-                str(repo_empty_tests),
-                "--suite",
-                "nested/demo",
-                "--timeout",
-                "0.5",
-            ],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        if slow_run.returncode == 0 or "timed out after" not in slow_run.stderr:
-            fail(f"hanging suite should fail with timeout message:\n{slow_run.stdout}\n{slow_run.stderr}")
+        grandchild_pid: int | None = None
+        try:
+            slow_run = subprocess.run(
+                [
+                    sys.executable,
+                    str(RUNNER),
+                    "--repo",
+                    str(repo_empty_tests),
+                    "--suite",
+                    "nested/demo",
+                    "--timeout",
+                    "2.0",
+                ],
+                env=dict(os.environ, GRANDCHILD_PID_FILE=str(pid_file)),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+            )
+            if slow_run.returncode == 0 or "timed out after" not in slow_run.stderr:
+                fail(f"hanging suite should fail with timeout message:\n{slow_run.stdout}\n{slow_run.stderr}")
+            if not pid_file.is_file():
+                fail("grandchild process never started before timeout")
+            grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            deadline = time.monotonic() + 2.0
+            while _pid_is_alive(grandchild_pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if _pid_is_alive(grandchild_pid):
+                fail(f"run-skill-tests leaked grandchild pid {grandchild_pid} after timeout")
+        finally:
+            if grandchild_pid is not None and _pid_is_alive(grandchild_pid):
+                if os.name == "nt":
+                    subprocess.run(
+                        ["taskkill", "/F", "/PID", str(grandchild_pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                    )
+                else:
+                    try:
+                        os.kill(grandchild_pid, signal.SIGKILL)
+                    except OSError:
+                        pass
 
     # 10. justfile exposes doctor recipe (when just is installed)
     just_bin = shutil.which("just")

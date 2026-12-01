@@ -274,6 +274,17 @@ class DiagnosisTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("Invalid catalog", stderr)
 
+    def test_nul_byte_evidence_source_raises_catalog_error_not_traceback(self):
+        data = copy.deepcopy(self.catalog)
+        data["skills"]["example"]["sources"].append(".claude/skills/example/a\x00.md")
+        path = self.root / ".skills-doctor.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaisesRegex(CatalogError, "Invalid evidence source"):
+            load_catalog(self.root, path, discover_skills(self.root))
+        code, _, stderr = self.invoke("--catalog", path.name, "--validate-catalog")
+        self.assertEqual(code, 2)
+        self.assertIn("Invalid evidence source", stderr)
+
 
 class ProcessTests(unittest.TestCase):
     def test_real_process_success_failure_timeout_and_output_limit(self):

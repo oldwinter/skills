@@ -101,6 +101,26 @@ class FindVaultsTests(unittest.TestCase):
         for weird_ts in ("NaN", "inf", "-inf", True, False, None, "abc"):
             self.assertEqual(find_vaults._coerce_ts(weird_ts), 0.0, weird_ts)
 
+    def test_nul_bytes_in_env_and_registry_do_not_crash(self) -> None:
+        v_ok = make_vault(self.home / "good-vault")
+        xdg_reg = self.home / ".config" / "obsidian" / "obsidian.json"
+        xdg_reg.parent.mkdir(parents=True)
+        xdg_reg.write_text(
+            json.dumps(
+                {
+                    "vaults": {
+                        "bad": {"path": "bad\x00path", "open": True, "ts": 999},
+                        "ok": {"path": str(v_ok), "ts": 100},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        found = find_vaults.discover_vaults(home=self.home, env={"OBSIDIAN_VAULT_ROOT": "foo\x00bar"})
+        self.assertEqual(found, [("recent", v_ok)])
+        self.assertFalse(find_vaults._safe_is_vault(Path("a\x00b")))
+        self.assertIsNone(find_vaults._safe_resolve(Path("a\x00b")))
+
     def test_fallback_search_respects_depth_skip_and_nested_stop(self) -> None:
         ok_depth = make_vault(self.home / "a" / "b" / "c" / "ok")  # depth 4
         make_vault(self.home / "a" / "b" / "c" / "d" / "too-deep")  # depth 5

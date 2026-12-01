@@ -23,14 +23,23 @@ DEPTH = 4
 def _safe_is_vault(path: Path) -> bool:
     try:
         return (path / ".obsidian").is_dir()
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 
 def _safe_resolve(path: Path) -> Path | None:
     try:
         return path.resolve()
-    except OSError:
+    except (OSError, ValueError):
+        return None
+
+
+def _safe_expanduser(raw: str) -> Path | None:
+    if "\0" in raw:
+        return None
+    try:
+        return Path(raw).expanduser()
+    except (OSError, ValueError, RuntimeError):
         return None
 
 
@@ -80,9 +89,10 @@ def registered(
             raw_path = vault.get("path")
             if not isinstance(raw_path, str) or not raw_path.strip():
                 continue
-            entries.append(
-                (bool(vault.get("open")), _coerce_ts(vault.get("ts")), Path(raw_path).expanduser())
-            )
+            expanded = _safe_expanduser(raw_path)
+            if expanded is None:
+                continue
+            entries.append((bool(vault.get("open")), _coerce_ts(vault.get("ts")), expanded))
 
     entries.sort(key=lambda item: (not item[0], -item[1], str(item[2])))
     return [("open" if is_open else "recent", path) for is_open, _, path in entries]
@@ -128,8 +138,8 @@ def discover_vaults(
     environ = env if env is not None else os.environ
     env_raw = (environ.get("OBSIDIAN_VAULT_ROOT") or "").strip()
     if env_raw:
-        env_path = Path(env_raw).expanduser()
-        resolved = _safe_resolve(env_path)
+        env_path = _safe_expanduser(env_raw)
+        resolved = _safe_resolve(env_path) if env_path is not None else None
         if resolved is not None and _safe_is_vault(resolved):
             return [("env", resolved)]
 
