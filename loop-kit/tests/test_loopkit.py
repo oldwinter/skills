@@ -97,7 +97,13 @@ class LoopKitTestCase(unittest.TestCase):
 
     def git(self, *args: str) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["git", *args], cwd=str(self.repo), capture_output=True, text=True, timeout=60
+            ["git", *args],
+            cwd=str(self.repo),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
         )
 
     def init(self, *extra: str) -> tuple[int, str, str]:
@@ -156,12 +162,12 @@ class InitTests(LoopKitTestCase):
 
         self.assertTrue((self.state / "desk").is_dir())
         self.assertTrue((self.state / "desk" / "archive").is_dir())
-        self.assertEqual(json.loads((self.state / "github.json").read_text()), {"since": None})
+        self.assertEqual(json.loads((self.state / "github.json").read_text(encoding="utf-8")), {"since": None})
         self.assertEqual(
-            json.loads((self.state / "social.json").read_text()),
+            json.loads((self.state / "social.json").read_text(encoding="utf-8")),
             {"seen": {"x": [], "discord": {}, "reddit": []}, "pending": []},
         )
-        self.assertEqual(json.loads((self.state / "watch.json").read_text()), [])
+        self.assertEqual(json.loads((self.state / "watch.json").read_text(encoding="utf-8")), [])
 
         self.assertIn("config   ", out)
         self.assertIn("template ", out)
@@ -408,10 +414,23 @@ class SkillsLibraryLayoutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp).resolve() / "target"
             repo.mkdir()
-            subprocess.run(["git", "init", "-q"], cwd=str(repo), capture_output=True, text=True, timeout=60)
+            subprocess.run(
+                ["git", "init", "-q"],
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
             subprocess.run(
                 ["git", "remote", "add", "origin", "https://github.com/owner/target.git"],
-                cwd=str(repo), capture_output=True, text=True, timeout=60,
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
             )
             state = Path(tmp).resolve() / "state"
             real_gh = loopkit.run_gh
@@ -750,7 +769,7 @@ class UnitTests(unittest.TestCase):
 
     def test_render_template_substitutes_every_placeholder(self) -> None:
         config = {
-            "project": "myapp",
+            "project": "{{repo}}",
             "repo": "owner/myapp",
             "stateDir": "~/.local/state/myapp-loops",
             "lessonsPath": "LESSONS.md",
@@ -759,8 +778,69 @@ class UnitTests(unittest.TestCase):
         text = loopkit.render_template("{{project}} {{repo}} {{stateDir}} {{lessonsPath}} {{rulesPath}}", config)
         self.assertEqual(
             text,
-            "myapp owner/myapp ~/.local/state/myapp-loops LESSONS.md .agents/rules/acceptance.md",
+            "{{repo}} owner/myapp ~/.local/state/myapp-loops LESSONS.md .agents/rules/acceptance.md",
         )
+
+    def test_init_and_doctor_reject_escaping_repo_file_paths_and_invalid_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / "app"
+            repo.mkdir()
+            state = root / "state"
+            suite = root / "suite"
+            make_sibling_skills(suite)
+            real_gh = loopkit.run_gh
+            loopkit.run_gh = fake_gh()
+            try:
+                for flag, bad_path in (
+                    ("--lessons", "../escape-lessons.md"),
+                    ("--rules", str(root / "escape-rules.md")),
+                    ("--agents", "../escape-agents.md"),
+                ):
+                    code, _, err = run_loopkit(
+                        "--repo-root", str(repo), "init",
+                        "--repo", "owner/app",
+                        "--state-dir", str(state),
+                        "--suite-root", str(suite),
+                        flag, bad_path,
+                    )
+                    self.assertEqual(code, 2, (flag, bad_path, err))
+                    self.assertFalse((repo / ".loop" / "config.json").exists())
+                    self.assertFalse((root / "escape-lessons.md").exists())
+                    self.assertFalse((root / "escape-rules.md").exists())
+                    self.assertFalse((root / "escape-agents.md").exists())
+
+                for bad_repo in ("not-a-repo", "../evil", "owner/..", "a/b/c"):
+                    code, _, err = run_loopkit(
+                        "--repo-root", str(repo), "init",
+                        "--repo", bad_repo,
+                        "--state-dir", str(state),
+                        "--suite-root", str(suite),
+                    )
+                    self.assertEqual(code, 2, (bad_repo, err))
+                    self.assertIn("invalid --repo", err)
+
+                # Hand-edited escaping paths in .loop/config.json must FAIL doctor
+                (repo / ".loop").mkdir(parents=True, exist_ok=True)
+                (repo / ".loop" / "config.json").write_text(
+                    json.dumps(
+                        {
+                            "repo": "owner/app",
+                            "stateDir": str(state),
+                            "lessonsPath": "../outside.md",
+                            "rulesPath": "../outside-rules.md",
+                            "agentsPath": "../outside-agents.md",
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                code, out, _ = run_loopkit("--repo-root", str(repo), "doctor", "--suite-root", str(suite))
+                self.assertEqual(code, 1)
+                self.assertIn("FAIL lessons file", out)
+                self.assertIn("FAIL rules file", out)
+                self.assertIn("FAIL AGENTS.md block", out)
+            finally:
+                loopkit.run_gh = real_gh
 
     def test_no_shipped_file_starts_with_a_utf8_bom(self) -> None:
         """The repo's contract checker reads plain utf-8; a BOM would hide frontmatter."""

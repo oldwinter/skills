@@ -140,6 +140,11 @@ class LifecycleTests(DeskTestCase):
         self.assertEqual(json.loads(out)["written"], ["bom-1"])
         self.assertEqual(self.read("bom-1")["draft"], "Thanks, this is fixed by the next release.")
 
+        # Piped stdin carrying a UTF-8 BOM parses identically
+        code, out, err = self.put("\ufeff" + json.dumps(card("bom-stdin")))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["written"], ["bom-stdin"])
+
     def test_approve_accepts_an_edited_file_with_a_utf8_bom(self) -> None:
         self.put(card("123"))
         edited = self.desk.parent / "edited.md"
@@ -557,6 +562,21 @@ class GcTests(DeskTestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["count"], 0)
         self.assertTrue((self.desk / "1.json").is_file())
+
+    def test_gc_handles_renamed_card_file_and_ignores_empty_id_json(self) -> None:
+        (self.desk / "stray-empty.json").write_text(
+            json.dumps({"id": "", "status": "sent", "sentAt": "2020-01-01T00:00:00Z"}),
+            encoding="utf-8",
+        )
+        (self.desk / "renamed.json").write_text(
+            json.dumps(card("old-1", status="sent", sentAt="2020-01-01T00:00:00Z")),
+            encoding="utf-8",
+        )
+        code, out, err = self.desk_args("gc", "--older-than-days", "7")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["archived"], ["old-1"])
+        self.assertTrue((self.desk / "archive" / "renamed.json").is_file())
+        self.assertTrue((self.desk / "stray-empty.json").is_file())
 
 
 class DeskLocationTests(unittest.TestCase):

@@ -436,7 +436,7 @@ class WatchPrsTest(unittest.TestCase):
         code, lines = self.run_once()
         self.assertEqual(code, 0)
         self.assertEqual(lines, [])
-        self.assertEqual(json.loads((self.state / "watch-seen.json").read_text()), {})
+        self.assertEqual(json.loads((self.state / "watch-seen.json").read_text(encoding="utf-8")), {})
 
     def test_state_defaults_to_loop_state_env(self) -> None:
         self.watch()
@@ -667,6 +667,37 @@ class WatchPrsTest(unittest.TestCase):
         with mock.patch.object(watch_prs.subprocess, "run", side_effect=FileNotFoundError("gh")):
             with self.assertRaises(watch_prs.GhError):
                 watch_prs.default_runner(["api", "user"])
+
+    def test_unlinked_commit_with_spoofed_owner_git_name_is_foreign(self) -> None:
+        """Trust boundary: git author.name spoofing owner login without API author.login must fail closed."""
+        self.watch()
+        self.install(self.base_routes())
+        self.run_once()
+        spoofed = [
+            {"sha": HEAD, "author": {"login": OWNER}, "commit": {"author": {"name": OWNER}}},
+            {"sha": "badc0ffee1234", "author": None, "commit": {"author": {"name": OWNER}}},
+        ]
+        fake = self.install(self.base_routes(**{f"{PR}/commits": spoofed}))
+        code, lines = self.run_once()
+        self.assertEqual(code, 0)
+        self.assertEqual(lines, [f"FOREIGN_COMMIT acme/app#1 badc0ffee by {OWNER}"])
+        self.assertEqual(fake.paths(), [PR, f"{PR}/commits"])
+
+    def test_unexpected_api_payload_shapes_emit_watch_error(self) -> None:
+        self.watch()
+        self.install(self.base_routes(**{PR: ["not", "an", "object"]}))
+        code, lines = self.run_once()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("WATCH_ERROR acme/app#1", lines[0])
+        self.assertIn("expected JSON object", lines[0])
+
+        self.install(self.base_routes(**{f"{PR}/commits": {"message": "unexpected dict"}}))
+        code, lines = self.run_once()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("WATCH_ERROR acme/app#1", lines[0])
+        self.assertIn("expected JSON array", lines[0])
 
 
 if __name__ == "__main__":

@@ -168,6 +168,29 @@ def save_json(path: Path, data: Any) -> None:
     loop_common.write_json(path, data)
 
 
+def _reconfigure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
+def _expect_dict(payload: Any, label: str) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise GhError(f"{label}: expected JSON object, got {type(payload).__name__}")
+    return payload
+
+
+def _expect_list(payload: Any, label: str) -> list[Any]:
+    if payload is None:
+        return []
+    if not isinstance(payload, list):
+        raise GhError(f"{label}: expected JSON array, got {type(payload).__name__}")
+    return payload
+
+
 def check(
     repo: str,
     number: Any,
@@ -186,8 +209,9 @@ def check(
     def remember() -> None:
         state.update(ids=sorted(ids), done=sorted(done), init=True)
 
-    pr = gh_json(f"repos/{repo}/pulls/{number}")
-    author = (pr.get("user") or {}).get("login") or "?"
+    pr = _expect_dict(gh_json(f"repos/{repo}/pulls/{number}"), f"pulls/{number}")
+    user_obj = pr.get("user")
+    author = (user_obj.get("login") if isinstance(user_obj, dict) else None) or "?"
     if author != me:
         if "not-owner" not in done:
             done.add("not-owner")
@@ -195,17 +219,29 @@ def check(
         remember()
         return False
 
-    head = (pr.get("head") or {}).get("sha") or ""
+    head_obj = pr.get("head")
+    head = (head_obj.get("sha") if isinstance(head_obj, dict) else None) or ""
     has_foreign_commit = False
-    for commit in gh_json(f"repos/{repo}/pulls/{number}/commits?per_page=100") or []:
-        sha = commit.get("sha") or ""
-        who = (
-            (commit.get("author") or {}).get("login")
-            or ((commit.get("commit") or {}).get("author") or {}).get("name")
-            or "?"
-        )
-        if who != me:
+    commits_payload = _expect_list(
+        gh_json(f"repos/{repo}/pulls/{number}/commits?per_page=100"),
+        f"pulls/{number}/commits",
+    )
+    for commit in commits_payload:
+        if not isinstance(commit, dict):
+            continue
+        sha = str(commit.get("sha") or "")
+        author_obj = commit.get("author")
+        # Trust boundary: verify ownership strictly by GitHub API login, never by git author text.
+        login = author_obj.get("login") if isinstance(author_obj, dict) else None
+        if login != me:
             has_foreign_commit = True
+            commit_meta = commit.get("commit")
+            meta_author = commit_meta.get("author") if isinstance(commit_meta, dict) else None
+            who = (
+                login
+                or (meta_author.get("name") if isinstance(meta_author, dict) else None)
+                or "?"
+            )
             if f"foreign:{sha}" not in done:
                 done.add(f"foreign:{sha}")
                 emit(f"FOREIGN_COMMIT {key} {sha[:9]} by {_one_line(who, 80)}")
@@ -222,9 +258,15 @@ def check(
         return False
 
     if head:
-        runs = (gh_json(f"repos/{repo}/commits/{head}/check-runs?per_page=100") or {}).get(
-            "check_runs"
-        ) or []
+        checks_obj = _expect_dict(
+            gh_json(f"repos/{repo}/commits/{head}/check-runs?per_page=100"),
+            f"commits/{head[:9]}/check-runs",
+        )
+        runs = [
+            r
+            for r in _expect_list(checks_obj.get("check_runs"), f"commits/{head[:9]}/check-runs.check_runs")
+            if isinstance(r, dict)
+        ]
         if runs and all(r.get("status") == "completed" for r in runs) and f"ci:{head}" not in done:
             done.add(f"ci:{head}")
             failing = sorted(r.get("name") or "?" for r in runs if r.get("conclusion") in RED)
@@ -234,7 +276,15 @@ def check(
             if not first:
                 emit(f"CI_DONE {key} head={head[:9]} {result}{extra}")
 
-        statuses = (gh_json(f"repos/{repo}/commits/{head}/status") or {}).get("statuses") or []
+        status_obj = _expect_dict(
+            gh_json(f"repos/{repo}/commits/{head}/status"),
+            f"commits/{head[:9]}/status",
+        )
+        statuses = [
+            s
+            for s in _expect_list(status_obj.get("statuses"), f"commits/{head[:9]}/status.statuses")
+            if isinstance(s, dict)
+        ]
         for status in statuses:
             ctx = status.get("context")
             if ctx not in contexts:
@@ -250,22 +300,36 @@ def check(
                 emit(f"CODERABBIT_DONE {key} head={head[:9]} {status.get('state')}: {description}")
 
     items = [
-        ("REVIEW", r) for r in gh_json(f"repos/{repo}/pulls/{number}/reviews?per_page=100") or []
+        ("REVIEW", r)
+        for r in _expect_list(
+            gh_json(f"repos/{repo}/pulls/{number}/reviews?per_page=100"),
+            f"pulls/{number}/reviews",
+        )
+        if isinstance(r, dict)
     ]
     items += [
         ("REVIEW_COMMENT", c)
-        for c in gh_json(f"repos/{repo}/pulls/{number}/comments?per_page=100") or []
+        for c in _expect_list(
+            gh_json(f"repos/{repo}/pulls/{number}/comments?per_page=100"),
+            f"pulls/{number}/comments",
+        )
+        if isinstance(c, dict)
     ]
     items += [
-        ("COMMENT", c) for c in gh_json(f"repos/{repo}/issues/{number}/comments?per_page=100") or []
+        ("COMMENT", c)
+        for c in _expect_list(
+            gh_json(f"repos/{repo}/issues/{number}/comments?per_page=100"),
+            f"issues/{number}/comments",
+        )
+        if isinstance(c, dict)
     ]
     for kind, item in items:
         item_id = f"{kind}:{item.get('id')}"
         if item_id in ids:
             continue
         ids.add(item_id)
-        user = item.get("user") or {}
-        who = user.get("login") or "?"
+        user = item.get("user")
+        who = (user.get("login") if isinstance(user, dict) else None) or "?"
         if first or who == me:
             continue
         tag = "trusted" if who in trusted else "untrusted"
@@ -320,6 +384,7 @@ def _parse_interval(cli_interval: float | None) -> float:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _reconfigure_stdio()
     parser = argparse.ArgumentParser(
         prog="watch-prs.py",
         description="Print one line per event on the followed pull requests.",
