@@ -86,47 +86,6 @@ python3 .claude/skills/loop-kit/scripts/loopkit.py doctor
 - **Skill directories**: 21
 - **Unique names**: 21
 
-## 归档
-
-2026-10-13 起这个仓库只留在用的 skill。整理前的完整快照在 tag [`archive/2026-10-13`](https://github.com/oldwinter/skills/tree/archive/2026-10-13)，里面还有 Lenny、华术、mattpocock、OpenAI 等第三方副本，这些已经删除，要用就从上游装。
-
-下面这些是自己写的或改过的，暂时不用，只存在那个 tag 里：
-
-- [`automation-memory`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/automation-memory) — Resolve and maintain recurring Codex automation memory safely.
-- [`chendongdong-digital-twin`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/chendongdong-digital-twin) — Evidence-based Chen Dongdong operating perspective for drafting colleague replies, executing work in his preferred workflow…
-- [`herdr-worktrunk`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/herdr-worktrunk) — Automate task environments with Worktrunk and Herdr: prepare dependencies through project hooks, start and health-check…
-- [`lark-reimbursement`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/lark-reimbursement) — 采购报销前提醒并核验采购申请已获批准，再根据飞书文档和凭证创建或修正费用报销单，上传附件并回读核验。普通审批处理使用 lark-approval。
-- [`planning-with-files-zh`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/planning-with-files-zh) — 基于 Manus 风格的文件规划系统，用于组织和跟踪复杂任务的进度。创建 task_plan.md、findings.md 和 progress.md 三个文件。当用户要求规划、拆解或组织多步骤项目、研究任务或需要超过5次工具调用的工作时使用。支持…
-- [`windows-storage-audit`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/windows-storage-audit) — Scan Windows disks from their roots, explain physical storage use and cleanup feasibility, then execute scoped cleanup with…
-- [`yansu-agent-cli`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/yansu-agent-cli) — Use the bundled Yansu CLI to sync project knowledge/context/skills and run Yansu workflow commands.
-- [`browser`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/browser) — This skill should be used for browser automation tasks using Chrome DevTools Protocol (CDP).
-- [`supergoal`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/supergoal) — Plan and autonomously build a software task end-to-end.
-- [`tools-skills/lev8-multi-case-pressure-test`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/tools-skills/lev8-multi-case-pressure-test) — Run Lev8 multi-case browser pressure tests from CSV or tabular case files.
-- [`tools-skills/justfile`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/tools-skills/justfile) — This skill should be used when users want to create, convert, or manage Justfiles for command automation.
-- [`obsidian-skills/obsidian-cli-automation`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/obsidian-skills/obsidian-cli-automation) — Use when users need terminal automation for Obsidian, including note and vault operations, daily notes, tasks, properties…
-- [`devops-skills/argocd-cli`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/devops-skills/argocd-cli) — This skill should be used when users need to manage GitOps deployments via ArgoCD CLI.
-- [`devops-skills/aws-api-billing-service-onboarding`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/devops-skills/aws-api-billing-service-onboarding) — This skill should be used when the user requests to add a new third-party API service to the AWS billing/quota monitoring system.
-- [`devops-skills/aws-cli`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/devops-skills/aws-cli) — This skill should be used when users need to interact with AWS services via CLI.
-- [`devops-skills/aws-cost-explorer`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/devops-skills/aws-cost-explorer) — This skill should be used when users need to query AWS cost and usage details for a specific date.
-- [`devops-skills/aws-support-case`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/devops-skills/aws-support-case) — This skill should be used when users need to manage AWS Support cases via CLI.
-- [`devops-skills/github-cli`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/devops-skills/github-cli) — This skill should be used when users need to interact with GitHub via the gh CLI.
-- [`devops-skills/gitlab-cli`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/devops-skills/gitlab-cli) — This skill should be used when users need to interact with GitLab via the glab CLI.
-- [`devops-skills/kargo-cli`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/devops-skills/kargo-cli) — This skill should be used when users need to manage progressive delivery via Kargo CLI.
-- [`devops-skills/kubectl-cli`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/devops-skills/kubectl-cli) — This skill should be used when users need to interact with Kubernetes clusters via kubectl CLI.
-- [`devops-skills/simplex-cli`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/devops-skills/simplex-cli) — Use when operating the Simplex Router Admin CLI (`simplex-cli`) or explaining Simplex Router backend terms in Chinese (邀请码/invite…
-- [`devops-skills/sync-env`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/devops-skills/sync-env) — Sync CI environment configurations to staging and optionally to production, with safety gates and whitelist-aware diffing.
-- [`devops-skills/release-skills`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/devops-skills/release-skills) — Universal release workflow.
-- [`meta-skills/lenny-skillpack-creator`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/meta-skills/lenny-skillpack-creator) — Converts a Refound/Lenny Skill into a high-density, agent-executable Skill Pack (Agent Skills standard).
-- [`meta-skills/skill-review`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/meta-skills/skill-review) — Skills retrospective and improvement.
-- [`meta-skills/skills-readme-updater`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/meta-skills/skills-readme-updater) — This skill should be used after creating or modifying skills to update the main README.md file.
-- [`meta-skills/sync-skills-manager`](https://github.com/oldwinter/skills/tree/archive/2026-10-13/meta-skills/sync-skills-manager) — Manage synchronization workflows between repository skills and local system skill directories.
-
-取回一个：
-
-```bash
-git checkout archive/2026-10-13 -- <path>
-```
-
 ## 校验
 
 ```bash

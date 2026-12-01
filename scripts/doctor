@@ -100,7 +100,7 @@ def checks(repo: Path | None = None) -> list[tuple[str, str, str]]:
             ("FAIL", "python3", f"{vi.major}.{vi.minor}.{vi.micro} — scripts require >= 3.9")
         )
     rows.append(shell("bash", "for shell recipes and verification commands"))
-    rows.append(tool("git", "for versioning and the archive tag"))
+    rows.append(tool("git", "for repository versioning"))
     rows.append(tool("just", "to run the recipes in justfile"))
     rows.append(claude_link(root))
     rows.append(("SKIP", "env file", "repo has no local environment file"))
