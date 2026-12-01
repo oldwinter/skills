@@ -51,6 +51,26 @@ def _shell_quote(value: str) -> str:
     return shlex.quote(value)
 
 
+def _render_agent_cmd(command: str, prompt_file: Path, prompt: str, *, platform_name: Optional[str] = None) -> Tuple[str, bool]:
+    """Expand `{prompt_file}` / `{prompt}` in a single pass; return `(argv, use_stdin)`."""
+    has_prompt_arg = "{prompt}" in command
+    has_prompt_file = "{prompt_file}" in command
+    if has_prompt_arg and (platform_name or os.name) == "nt":
+        raise ARError(
+            "on Windows, cmd.exe cannot safely pass multiline {prompt} arguments; use {prompt_file} or stdin"
+        )
+    replacements = {
+        "{prompt_file}": _shell_quote(str(prompt_file)),
+        "{prompt}": _shell_quote(prompt),
+    }
+    argv = re.sub(
+        r"\{prompt_file\}|\{prompt\}",
+        lambda m: replacements[m.group(0)],
+        command,
+    )
+    return argv, not (has_prompt_arg or has_prompt_file)
+
+
 def _next_worker_number(relay_dir: Path) -> int:
     highest = 0
     if relay_dir.is_dir():
@@ -134,16 +154,8 @@ def run_relay(
             argv: Any = command
             stdin_text: Optional[str] = prompt
             if shell:
-                has_prompt_arg = "{prompt}" in command
-                has_prompt_file = "{prompt_file}" in command
-                if has_prompt_arg and os.name == "nt":
-                    raise ARError(
-                        "on Windows, cmd.exe cannot safely pass multiline {prompt} arguments; use {prompt_file} or stdin"
-                    )
-                argv = command.replace("{prompt_file}", _shell_quote(str(prompt_file))).replace(
-                    "{prompt}", _shell_quote(prompt)
-                )
-                if has_prompt_arg or has_prompt_file:
+                argv, use_stdin = _render_agent_cmd(command, prompt_file, prompt)
+                if not use_stdin:
                     stdin_text = None
             print(f"relay: worker {worker} starting ({'custom command' if shell else ' '.join(command)})", flush=True)
             started = time.monotonic()

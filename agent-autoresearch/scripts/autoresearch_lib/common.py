@@ -65,7 +65,13 @@ def iso(moment: dt.datetime) -> str:
 
 
 def from_iso(text: str) -> dt.datetime:
-    return dt.datetime.fromisoformat(text)
+    cleaned = text.strip()
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    parsed = dt.datetime.fromisoformat(cleaned)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed
 
 
 def fmt(value: Optional[float]) -> str:

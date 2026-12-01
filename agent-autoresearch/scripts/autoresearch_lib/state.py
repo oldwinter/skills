@@ -62,11 +62,16 @@ class Session:
             if not line.strip():
                 continue
             try:
-                entries.append(json.loads(line))
+                parsed = json.loads(line)
             except json.JSONDecodeError as exc:
                 raise ARError(
                     f"{self.rel(self.log)}:{number} is not valid JSON ({exc}); repair or delete that line"
                 ) from exc
+            if not isinstance(parsed, dict):
+                raise ARError(
+                    f"{self.rel(self.log)}:{number} must be a JSON object; repair or delete that line"
+                )
+            entries.append(parsed)
         return entries
 
     def append(self, entry: Dict[str, Any]) -> Dict[str, Any]:
@@ -189,7 +194,7 @@ class Lock:
                         pass
                     continue
                 try:
-                    pid = self.path.read_text(encoding="utf-8").strip() or "?"
+                    pid = self.path.read_text(encoding="utf-8", errors="replace").strip() or "?"
                 except OSError:
                     continue
                 raise LockContentionError(
@@ -199,7 +204,7 @@ class Lock:
 
     def _stale(self) -> bool:
         try:
-            raw = self.path.read_text(encoding="utf-8").strip()
+            raw = self.path.read_text(encoding="utf-8", errors="replace").strip()
             stat = self.path.stat()
         except OSError:
             return False
@@ -216,7 +221,7 @@ class Lock:
             return
         self._acquired = False
         try:
-            if self.path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+            if self.path.read_text(encoding="utf-8", errors="replace").strip() == str(os.getpid()):
                 self.path.unlink()
         except OSError:
             pass

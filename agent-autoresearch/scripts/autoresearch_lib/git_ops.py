@@ -19,15 +19,18 @@ def git(
     input_text: Optional[str] = None,
     check: bool = True,
 ) -> subprocess.CompletedProcess:
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        input=input_text,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        env=env,
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            input=input_text,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
+    except OSError as exc:
+        raise ARError(f"git is unavailable: {exc}") from exc
     if check and proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
         raise ARError(f"git {' '.join(args)} failed: {detail}")
@@ -36,7 +39,10 @@ def git(
 
 def git_bytes(repo: Path, *args: str) -> bytes:
     """Run git and return raw stdout bytes (preserves non-UTF-8 file contents in patches)."""
-    proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
+    try:
+        proc = subprocess.run(["git", "-C", str(repo), *args], capture_output=True)
+    except OSError as exc:
+        raise ARError(f"git is unavailable: {exc}") from exc
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).decode("utf-8", "replace").strip()
         raise ARError(f"git {' '.join(args)} failed: {detail}")
@@ -45,13 +51,16 @@ def git_bytes(repo: Path, *args: str) -> bytes:
 
 def find_repo(path: Optional[str]) -> Path:
     start = Path(path or os.getcwd()).expanduser().resolve()
-    proc = subprocess.run(
-        ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(start), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as exc:
+        raise ARError(f"git is unavailable: {exc}") from exc
     if proc.returncode != 0:
         raise ARError(
             f"{start} is not inside a git repository. Autoresearch keeps and reverts "
