@@ -88,26 +88,27 @@ def parse_remote(url: str) -> str | None:
     if not url:
         return None
     text = url.strip().rstrip("/")
-    if re.match(r"^[A-Za-z]:[/\\]", text):
-        return None  # Windows drive path, not an scp remote
-    if text.startswith(("/", "./", "../", "~")):
-        return None  # local POSIX path, not an owner/name slug
+    if re.match(r"^[A-Za-z]:", text):
+        return None  # Windows drive path (absolute or drive-relative), not an scp remote
+    if text.startswith(("/", "./", "../", "~")) or any(ch in text for ch in ("?", "#", "\\")):
+        return None  # local path, query/fragment, or backslash path
     if text.endswith(".git"):
         text = text[: -len(".git")].rstrip("/")
     if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", text):
         parts = [part for part in text.split("://", 1)[1].split("/") if part]
-        if len(parts) < 3:
+        if len(parts) < 3 or any(part in (".", "..") for part in parts[1:]):
             return None
-        return f"{parts[-2]}/{parts[-1]}"
-    scp = re.match(r"^([^/:\s]+):(.*)$", text)
-    if scp:
-        parts = [part for part in scp.group(2).split("/") if part]
-        if len(parts) < 2:
-            return None
-        return f"{parts[-2]}/{parts[-1]}"
-    if loop_common.REPO_NAME_RE.fullmatch(text):
-        return text
-    return None
+        candidate = f"{parts[-2]}/{parts[-1]}"
+    else:
+        scp = re.match(r"^([^/:\s]+):(.*)$", text)
+        if scp:
+            parts = [part for part in scp.group(2).split("/") if part]
+            if len(parts) < 2 or any(part in (".", "..") for part in parts):
+                return None
+            candidate = f"{parts[-2]}/{parts[-1]}"
+        else:
+            candidate = text
+    return candidate if loop_common.REPO_NAME_RE.fullmatch(candidate) else None
 
 
 def current_branch(repo_root: Path) -> str | None:

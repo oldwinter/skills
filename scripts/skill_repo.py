@@ -29,7 +29,7 @@ YAML_KEY_RE = re.compile(r"^( *)([A-Za-z0-9_-]+):(?:[ \t]+(.*))?$")
 BLOCK_SCALAR_RE = re.compile(r"^[>|][+-]?\d*[+-]?$")
 DESCRIPTION_LIMIT = 1024
 YAML_INDICATORS = frozenset({"[", "{", "*", "&", "!", "%", "@", "`"})
-SKIP_DIR_NAMES = frozenset({"__pycache__"})
+SKIP_DIR_NAMES = frozenset({"__pycache__", "node_modules"})
 
 # ADR-001: Per-skill self-containment. Only the loop-* bundle shares sibling
 # relative links into ../loop-kit/; all other published skills are standalone.
@@ -64,7 +64,7 @@ def is_hidden_name(name: str) -> bool:
 
 
 def _walk_public(repo: Path, *, prune_skill_subdirs: bool = False) -> Iterator[tuple[Path, list[str]]]:
-    """Walk publishable directories under repo, pruning hidden trees and __pycache__."""
+    """Walk publishable directories under repo, pruning hidden trees and SKIP_DIR_NAMES."""
     for dirpath, dirnames, filenames in os.walk(repo):
         dirnames[:] = sorted(
             name for name in dirnames if not is_hidden_name(name) and name not in SKIP_DIR_NAMES
@@ -78,7 +78,7 @@ def _walk_public(repo: Path, *, prune_skill_subdirs: bool = False) -> Iterator[t
 
 
 def iter_public_files(repo: Path) -> Iterator[Path]:
-    """Yield publishable files under repo, pruning hidden trees and __pycache__."""
+    """Yield publishable files under repo, pruning hidden trees and SKIP_DIR_NAMES."""
     for current, filenames in _walk_public(repo):
         for filename in filenames:
             yield current / filename
@@ -533,8 +533,49 @@ def _parse_inline_destination(text: str, pos: int) -> tuple[str | None, int]:
     return None, pos
 
 
+def _paragraph_start(prose: str, close_idx: int) -> int:
+    """Return the start offset of the Markdown paragraph containing `close_idx`."""
+    nl = prose.rfind("\n", 0, close_idx)
+    while nl != -1:
+        prev_nl = prose.rfind("\n", 0, nl)
+        if not prose[prev_nl + 1 : nl].strip(" \t\r"):
+            return nl + 1
+        nl = prev_nl
+    return 0
+
+
+def _is_backslash_escaped(text: str, idx: int, floor: int = 0) -> bool:
+    """Return True when `text[idx]` is preceded by an odd number of backslashes."""
+    bs = 0
+    j = idx - 1
+    while j >= floor and text[j] == "\\":
+        bs += 1
+        j -= 1
+    return bs % 2 == 1
+
+
+def _has_matching_open_bracket(prose: str, close_idx: int) -> bool:
+    """Return True if `]` at `close_idx` closes a `[` within the same Markdown paragraph."""
+    para_start = _paragraph_start(prose, close_idx)
+    if _is_backslash_escaped(prose, close_idx, para_start):
+        return False
+    depth = 0
+    k = close_idx - 1
+    while k >= para_start:
+        ch = prose[k]
+        if ch in ("[", "]") and not _is_backslash_escaped(prose, k, para_start):
+            if ch == "]":
+                depth += 1
+            elif depth == 0:
+                return True
+            else:
+                depth -= 1
+        k -= 1
+    return False
+
+
 def iter_markdown_link_targets(prose: str) -> Iterator[str]:
-    """Yield inline link/image destinations (including nested `[![a](img)](href)`) and reference defs."""
+    """Yield inline link/image destinations (including nested/multiline links) and reference defs."""
     # Reference-style link definitions: `[id]: target`
     for line in prose.splitlines():
         m = REF_LINK_DEF_RE.match(line)
@@ -543,16 +584,15 @@ def iter_markdown_link_targets(prose: str) -> Iterator[str]:
             if target:
                 yield target
 
-    # Inline links `[...](...)`, handling nested brackets such as `[![alt](img)](doc)`
+    # Inline links `[...](...)`, handling nested brackets (`[![alt](img)](doc)`)
+    # and multi-line link labels within the same paragraph.
     n = len(prose)
     i = 0
     while i < n:
         idx = prose.find("](", i)
         if idx == -1:
             break
-        # Verify there is a matching '[' earlier on the same line (ignoring escaped/broken text)
-        line_start = prose.rfind("\n", 0, idx) + 1
-        if "[" in prose[line_start:idx]:
+        if _has_matching_open_bracket(prose, idx):
             dest, next_pos = _parse_inline_destination(prose, idx + 2)
             if dest is not None:
                 yield dest

@@ -237,6 +237,60 @@ class CollationAndPaginationTests(unittest.TestCase):
         self.assertEqual(pipes, [])
         self.assertEqual(len(pages_seen), 3)
 
+    def test_gitlab_pagination_surfaces_error_dicts_and_skips_non_dict_items(self) -> None:
+        # Empty response body (None) still maps cleanly to an empty page
+        self.assertEqual(
+            ci_audit.completed_gitlab_pipelines("g%2Fp", None, 5, glab=lambda *a, **k: None),
+            [],
+        )
+        empty_collated = ci_audit.collate_gitlab(
+            "g%2Fp", [{"id": 1}], self.pattern, glab=lambda *a, **k: None
+        )
+        self.assertEqual(empty_collated["jobs"], {})
+
+        # Error dicts and other non-list payloads fail loudly instead of silently truncating
+        for payload, expected in (
+            ({"message": "404 Project Not Found"}, "404 Project Not Found"),
+            ({"error": "invalid_token"}, "invalid_token"),
+            ({"unexpected": True}, "unexpected JSON object"),
+            ("gateway error", "unexpected str"),
+        ):
+            with self.subTest(payload=payload):
+                with self.assertRaises(SystemExit) as ctx:
+                    ci_audit.completed_gitlab_pipelines("g%2Fp", None, 5, glab=lambda *a, **k: payload)
+                self.assertIn(expected, str(ctx.exception))
+
+        # Mid-pagination error on page 2 must raise rather than silently returning page 1 only
+        page1 = [{"id": i, "name": "build", "status": "success", "duration": 10.0, "queued_duration": 1.0} for i in range(100)]
+
+        def failing_page2(path: str, *, host=None, raw: bool = False):
+            if path.endswith("&page=1"):
+                return page1
+            return {"message": "500 Internal Server Error"}
+
+        with self.assertRaises(SystemExit) as ctx:
+            ci_audit.collate_gitlab("g%2Fp", [{"id": 7}], self.pattern, trace_samples=0, glab=failing_page2)
+        self.assertIn("500 Internal Server Error", str(ctx.exception))
+
+        # Non-dict list elements are skipped safely without AttributeError
+        pipes = ci_audit.completed_gitlab_pipelines(
+            "g%2Fp",
+            None,
+            5,
+            glab=lambda *a, **k: [None, "junk", {"id": 9, "status": "success"}],
+        )
+        self.assertEqual([p["id"] for p in pipes], [9])
+
+        collated = ci_audit.collate_gitlab(
+            "g%2Fp",
+            [None, {"id": 9}],
+            self.pattern,
+            trace_samples=0,
+            glab=lambda *a, **k: [None, {"id": 10, "name": "build", "status": "success", "duration": 12.0, "queued_duration": 2.0}],
+        )
+        self.assertEqual(len(collated["jobs"]["build"]), 1)
+        self.assertEqual(collated["jobs"]["build"][0]["total"], 12.0)
+
 
 class GitLabHelpersTests(unittest.TestCase):
     def setUp(self) -> None:

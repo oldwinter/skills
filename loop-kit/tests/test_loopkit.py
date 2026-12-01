@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests for loopkit.py: init, doctor, status, config and the tick lock.
 
 Standard library only, no network, no ``gh``. Each test builds a throwaway git
@@ -580,9 +579,38 @@ class UnitTests(unittest.TestCase):
             "https://github.com/owner/myapp",
             "git@github.com:owner/myapp.git",
             "ssh://git@github.com/owner/myapp.git",
+            "owner/myapp",
+            "owner/.github",
+            "https://github.com/owner/.github.git",
+            "git@github.com:owner/.github.git",
         ):
-            self.assertEqual(loopkit.parse_remote(url), "owner/myapp", url)
-        for url in ("", "not a url", "https://github.com/owner", "D:/repos/myapp", "C:\\repos\\myapp", "/tmp/myapp", "../myapp"):
+            expected = "owner/.github" if ".github" in url else "owner/myapp"
+            self.assertEqual(loopkit.parse_remote(url), expected, url)
+        for url in (
+            "",
+            "not a url",
+            "https://github.com/owner",
+            "D:/repos/myapp",
+            "C:\\repos\\myapp",
+            "C:owner/repo",
+            "/tmp/myapp",
+            "../myapp",
+            "../..",
+            "./repo",
+            "owner/..",
+            "owner/.",
+            "https://github.com/owner/..",
+            "https://github.com/../..",
+            "https://github.com/owner/.",
+            "https://github.com/../owner/repo",
+            "git@github.com:owner/..",
+            "git@github.com:../..",
+            "git@github.com:owner/.",
+            "git@github.com:../owner/repo",
+            "https://github.com/owner/repo?foo=bar",
+            "https://github.com/owner/repo?x=1/foo/bar",
+            "https://github.com/owner/repo#frag",
+        ):
             self.assertIsNone(loopkit.parse_remote(url), url)
 
     def test_cron_for_interval(self) -> None:

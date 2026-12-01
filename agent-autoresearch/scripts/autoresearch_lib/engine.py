@@ -177,6 +177,8 @@ def init_session(
     require_non_negative(min_delta, "--min-delta")
     require_non_negative(min_rel, "--min-rel")
     require_finite(target, "--target")
+    if rebaseline and fresh:
+        raise ARError("pass either --rebaseline or --fresh, not both")
 
     repo = find_repo(repo_arg)
     session = Session(repo)

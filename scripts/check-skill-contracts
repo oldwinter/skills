@@ -14,6 +14,7 @@ fenced code blocks and inline code spans are ignored).
 
 from __future__ import annotations
 
+import ast
 import re
 import sys
 from pathlib import Path
@@ -21,12 +22,23 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import skill_repo  # noqa: E402
 
-# Personal home directories on macOS, Linux, and Windows. `~`, `$HOME`, and
-# documented public runtime paths stay allowed.
+# Personal home directories on macOS, Linux, Windows, and WSL UNC shares.
+# `~`, `$HOME`, and documented public runtime paths stay allowed.
 PERSONAL_PATH_RE = re.compile(
     r"/Users/[A-Za-z0-9._-]+(?:/|\b)"
     r"|/home/[A-Za-z0-9._-]+(?:/|\b)"
     r"|[A-Za-z]:[\\/]+[Uu][Ss][Ee][Rr][Ss][\\/]+[A-Za-z0-9._-]+"
+    r"|(?:\\{2,}|//)(?i:wsl(?:\$|\.localhost))[\\/]+[^\\/\s]+[\\/]+(?i:home)[\\/]+[A-Za-z0-9._-]+"
+)
+
+# High-confidence credential/private-key signatures that must never land in this public repo.
+SECRET_PATTERN_RE = re.compile(
+    r"\bgh[pousr]_[A-Za-z0-9]{36}\b"
+    r"|\bgithub_pat_[A-Za-z0-9_]{22,}\b"
+    r"|\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"
+    r"|\bAKIA[0-9A-Z]{16}\b"
+    r"|\bxox[baprs]-[0-9A-Za-z-]{10,}(?![A-Za-z0-9_-])"
+    r"|-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----"
 )
 
 # User-invoked skills keep a human-facing summary with trigger phrasing stripped (AGENTS.md).
@@ -92,7 +104,7 @@ def check_openai_yaml(skill_file: Path, rel: Path, manual: bool | None) -> list[
 
 
 def _is_script_file(path: Path) -> bool:
-    if not path.is_file() or "__pycache__" in path.parts:
+    if not path.is_file() or skill_repo.is_hidden_name(path.name):
         return False
     if path.suffix.lower() in SCRIPT_EXTS:
         return True
@@ -105,16 +117,53 @@ def _is_script_file(path: Path) -> bool:
     return False
 
 
+def _is_python_file(path: Path) -> bool:
+    if not path.is_file() or skill_repo.is_hidden_name(path.name):
+        return False
+    if path.suffix.lower() == ".py":
+        return True
+    if not path.suffix:
+        try:
+            with path.open("rb") as fh:
+                first = fh.readline(128)
+            return first.startswith(b"#!") and b"python" in first.lower()
+        except OSError:
+            return False
+    return False
+
+
+def check_python_syntax(skill_dir: Path, repo: Path) -> list[str]:
+    """Verify every Python script and test file shipped by a skill parses cleanly."""
+    errors: list[str] = []
+    for subdir_name in ("scripts", "tests"):
+        subdir = skill_dir / subdir_name
+        if not subdir.is_dir():
+            continue
+        for path in skill_repo.iter_public_files(subdir):
+            if not _is_python_file(path):
+                continue
+            rel_posix = path.relative_to(repo).as_posix()
+            text, read_err = skill_repo.read_utf8_strict(path)
+            if read_err is not None or text is None:
+                errors.append(f"unreadable Python file ({read_err}): {rel_posix}")
+                continue
+            try:
+                ast.parse(text, filename=rel_posix)
+            except SyntaxError as exc:
+                errors.append(f"Python syntax error ({exc.msg} at line {exc.lineno}): {rel_posix}")
+    return errors
+
+
 def check_script_tests(skill_dir: Path, rel_dir: str) -> list[str]:
     """Require every skill shipping code under scripts/ to also ship tests/test_*.py."""
     scripts_dir = skill_dir / "scripts"
     if not scripts_dir.is_dir():
         return []
-    has_code = any(_is_script_file(p) for p in scripts_dir.rglob("*"))
+    has_code = any(_is_script_file(p) for p in skill_repo.iter_public_files(scripts_dir))
     if not has_code:
         return []
     tests_dir = skill_dir / "tests"
-    if not tests_dir.is_dir() or not list(tests_dir.glob("test_*.py")):
+    if not tests_dir.is_dir() or not any(p.is_file() for p in tests_dir.glob("test_*.py")):
         return [
             f"script-bearing skill missing tests/test_*.py: {rel_dir}/scripts"
         ]
@@ -158,6 +207,7 @@ def check(repo: Path) -> list[str]:
             )
         failures.extend(check_openai_yaml(skill_file, rel, fm.manual))
         failures.extend(check_script_tests(skill_dir, skill_dir.relative_to(repo).as_posix()))
+        failures.extend(check_python_syntax(skill_dir, repo))
 
     resolved_skills = [(d, d.resolve()) for d in skill_dirs]
 
@@ -183,6 +233,8 @@ def check(repo: Path) -> list[str]:
                 continue
         if PERSONAL_PATH_RE.search(content):
             failures.append(f"personal machine path: {path.relative_to(repo).as_posix()}")
+        if SECRET_PATTERN_RE.search(content):
+            failures.append(f"potential secret or private key: {path.relative_to(repo).as_posix()}")
 
     return sorted(failures)
 

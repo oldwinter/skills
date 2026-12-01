@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Exclusive tick locks and atomic JSON/text writes for the loop suite.
 
 Standard library only, Windows and POSIX. A lock is created atomically from a

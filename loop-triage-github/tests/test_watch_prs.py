@@ -573,15 +573,25 @@ class WatchPrsTest(unittest.TestCase):
 
     def test_malformed_watch_entries_report_watch_error_without_calling_gh(self) -> None:
         (self.state / "watch.json").write_text(
-            json.dumps([123, {"repo": None, "number": 1}, {"repo": "bad/repo/extra", "number": 1}]),
+            json.dumps(
+                [
+                    123,
+                    {"repo": None, "number": 1},
+                    {"repo": "bad/repo/extra", "number": 1},
+                    {"repo": "../..", "number": 1},
+                    {"repo": "owner/..", "number": 1},
+                    {"repo": "./repo", "number": 1},
+                ]
+            ),
             encoding="utf-8",
         )
         fake = self.install(self.base_routes())
         code, lines = self.run_once()
         self.assertEqual(code, 0)
-        self.assertEqual(len(lines), 3)
+        self.assertEqual(len(lines), 6)
         self.assertTrue(all(line.startswith("WATCH_ERROR") for line in lines))
         self.assertEqual(fake.paths(), [])
+        self.assertIsNotNone(watch_prs.loop_common.REPO_NAME_RE.fullmatch("owner/.github"))
 
     def test_wrong_shaped_seen_file_names_watch_seen_json(self) -> None:
         self.watch()

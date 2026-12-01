@@ -82,7 +82,7 @@ except ImportError as _import_err:  # pragma: no cover - defensive when loop-kit
         f"WATCH_ERROR missing sibling loop-kit runtime ({_KIT_SCRIPTS}): {_import_err}",
         flush=True,
     )
-    raise SystemExit(2)
+    raise SystemExit(2) from None
 
 DEFAULT_INTERVAL = 60.0
 # A failing PR is re-reported at most this often, so a broken endpoint cannot

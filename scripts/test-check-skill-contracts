@@ -138,6 +138,68 @@ def main() -> int:
         )
         expect_fail("nested image-link broken outer href", "missing relative link", "missing-target.md")
 
+        # Multi-line Markdown link label within a paragraph is validated, while escaped \[ / \],
+        # stray ](, and brackets across whitespace-only blank lines are ignored; even \\ before ] is a real link
+        reset()
+        p = write_skill("demo", "demo", '"Multiline link test."')
+        (scratch / "demo" / "good.md").write_text("ok\n", encoding="utf-8")
+        p.write_text(
+            p.read_text(encoding="utf-8")
+            + "\nSee [good](good.md), stray](ignored-stray.md), \\[escaped](ignored-esc.md), "
+            + "and [escaped close\\](ignored-esc-close.md) plus [real](missing-after-esc.md).\n"
+            + "\nSee [trailing backslash\\\\](missing-even-bs.md).\n"
+            + "\nRange [0, 1) is open.\n   \nStray text](ignored-ws-blank.md).\n"
+            + "\nRange [0, 1) is open.\n\t\nStray text](ignored-tab-blank.md).\n"
+            + "\nSee [wrapped link\nlabel](missing-multiline.md).\n",
+            encoding="utf-8",
+        )
+        errs = expect_fail("broken multiline and even-backslash links", "missing relative link", "missing-multiline.md")
+        joined_ml = "\n".join(errs)
+        for expected_missing in ("missing-after-esc.md", "missing-even-bs.md", "missing-multiline.md"):
+            if expected_missing not in joined_ml:
+                fail(f"expected broken link {expected_missing!r} to be caught, got: {errs}")
+        for ignored in (
+            "ignored-stray.md",
+            "ignored-esc.md",
+            "ignored-esc-close.md",
+            "ignored-ws-blank.md",
+            "ignored-tab-blank.md",
+        ):
+            if ignored in joined_ml:
+                fail(f"non-link {ignored!r} should not be treated as a link, got: {errs}")
+
+        # node_modules and hidden trees/files are pruned across public files, scripts/, and tests/
+        reset()
+        write_skill("demo", "demo", '"Node modules and hidden prune test."')
+        (scratch / "demo" / "node_modules" / "pkg").mkdir(parents=True)
+        nm_user = "fixtureuser"
+        (scratch / "demo" / "node_modules" / "pkg" / "README.md").write_text(
+            f"Broken [link](missing.md) and /Users/{nm_user}/secret\n", encoding="utf-8"
+        )
+        (scratch / "demo" / "scripts" / "node_modules" / "node-gyp").mkdir(parents=True)
+        (scratch / "demo" / "scripts" / "node_modules" / "node-gyp" / "gyp_main.py").write_text(
+            'print "py2 syntax"\n', encoding="utf-8"
+        )
+        (scratch / "demo" / "scripts" / "node_modules" / "pkg").mkdir(parents=True)
+        (scratch / "demo" / "scripts" / "node_modules" / "pkg" / "index.js").write_text(
+            "console.log('vendor');\n", encoding="utf-8"
+        )
+        (scratch / "demo" / "scripts" / "._appledouble.py").write_bytes(b"\x00\x05\x16\x07\xff\xfe")
+        (scratch / "demo" / "tests" / ".venv" / "lib").mkdir(parents=True)
+        (scratch / "demo" / "tests" / ".venv" / "lib" / "bad.py").write_text(
+            "def broken(:\n", encoding="utf-8"
+        )
+        (scratch / "demo" / "tests" / "._test_demo.py").write_bytes(b"\x00\x05\x16\x07\xff\xfe")
+        expect_pass("node_modules and hidden dirs/files should be pruned from scripts/ and tests/")
+
+        # UTF-8 BOM hides frontmatter delimiter and is rejected
+        reset()
+        (scratch / "demo").mkdir()
+        (scratch / "demo" / "SKILL.md").write_text(
+            '\ufeff---\nname: demo\ndescription: "BOM test."\n---\n', encoding="utf-8"
+        )
+        expect_fail("UTF-8 BOM in SKILL.md", "missing frontmatter", "demo")
+
         # Reference-style broken link is caught
         reset()
         p = write_skill("demo", "demo", '"Reference link test."')
@@ -358,18 +420,54 @@ def main() -> int:
         write_skill("nested/demo", "demo", '"second"')
         expect_fail("duplicate skill name across dirs", "duplicate skill name", "demo")
 
-        # Personal paths (macOS, Linux, Windows uppercase & lowercase)
+        # Personal paths (macOS, Linux, Windows uppercase & lowercase, WSL UNC escaped/uppercase)
         user = "fixtureuser"
         for label, snippet in (
             ("macOS home path", f"\nNotes live in /Users/{user}/Documents.\n"),
             ("Linux home path", f"\nHome is /home/{user}/work.\n"),
             ("Windows home path", f"\nTemp is C:\\Users\\{user}\\AppData.\n"),
             ("Windows lowercase home path", f"\nTemp is c:\\users\\{user}\\appdata.\n"),
+            ("WSL UNC home path", f"\nWSL is \\\\wsl$\\Ubuntu\\home\\{user}\\work.\n"),
+            ("WSL localhost UNC home path", f"\nWSL is \\\\wsl.localhost\\Ubuntu\\home\\{user}\\work.\n"),
+            ("WSL escaped UNC home path", f'\nWSL is "\\\\\\\\wsl$\\\\Ubuntu\\\\home\\\\{user}\\\\work".\n'),
+            (
+                "WSL escaped localhost UNC home path",
+                f'\nWSL is "\\\\\\\\wsl.localhost\\\\Ubuntu\\\\home\\\\{user}\\\\work".\n',
+            ),
+            ("WSL uppercase share UNC home path", f"\nWSL is \\\\WSL$\\Ubuntu\\home\\{user}\\work.\n"),
+            (
+                "WSL uppercase localhost UNC home path",
+                f"\nWSL is \\\\WSL.LOCALHOST\\Ubuntu\\home\\{user}\\work.\n",
+            ),
+            ("WSL capitalized Home UNC path", f"\nWSL is \\\\wsl$\\Ubuntu\\Home\\{user}\\work.\n"),
         ):
             reset()
             p = write_skill("demo", "demo", '"No device paths."')
             p.write_text(p.read_text(encoding="utf-8") + snippet, encoding="utf-8")
             expect_fail(label, "personal machine path", "demo")
+
+        # Potential secret tokens and private keys are rejected
+        gh_tok = "ghp_" + "A" * 36
+        gho_tok = "gho_" + "B" * 36
+        gl_tok_dash = "glpat-" + "a" * 19 + "-"
+        slack_tok_dash = "xoxb-" + "1" * 9 + "-"
+        aws_key = "AKIA" + "0" * 16
+        pem_block = "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nfake\n-----END " + "OPENSSH PRIVATE KEY-----"
+        enc_pem_block = "-----BEGIN " + "ENCRYPTED PRIVATE KEY-----\nfake\n-----END " + "ENCRYPTED PRIVATE KEY-----"
+        for label, snippet in (
+            ("GitHub classic PAT", f"\ntoken = {gh_tok}\n"),
+            ("GitHub OAuth token", f"\ntoken = {gho_tok}\n"),
+            ("GitLab PAT ending in dash", f"\ntoken = {gl_tok_dash}\n"),
+            ("Quoted GitLab PAT ending in dash", f'\ntoken = "{gl_tok_dash}"\n'),
+            ("Slack token ending in dash", f"\ntoken = {slack_tok_dash}\n"),
+            ("AWS access key ID", f"\nkey = {aws_key}\n"),
+            ("PEM private key header", f"\n{pem_block}\n"),
+            ("Encrypted PEM private key header", f"\n{enc_pem_block}\n"),
+        ):
+            reset()
+            p = write_skill("demo", "demo", '"No secrets."')
+            p.write_text(p.read_text(encoding="utf-8") + snippet, encoding="utf-8")
+            expect_fail(label, "potential secret or private key", "demo")
 
         # agents/openai.yaml validation
         def write_yaml(body: str) -> None:
@@ -500,6 +598,13 @@ def main() -> int:
         (scratch / "demo" / "tests").mkdir()
         (scratch / "demo" / "tests" / "test_tool.py").write_text("# ok\n", encoding="utf-8")
         expect_pass("script with tests/test_*.py")
+
+        # Python syntax error in any shipped script or test file is caught
+        (scratch / "demo" / "scripts" / "broken.py").write_text("def oops(:\n", encoding="utf-8")
+        expect_fail("syntax error in skill script", "Python syntax error", "broken.py")
+        (scratch / "demo" / "scripts" / "broken.py").unlink()
+        (scratch / "demo" / "tests" / "test_tool.py").write_text("if True\n    pass\n", encoding="utf-8")
+        expect_fail("syntax error in skill test", "Python syntax error", "test_tool.py")
 
     print("test-check-skill-contracts: ok")
     return 0

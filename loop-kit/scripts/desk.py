@@ -104,6 +104,7 @@ class StateRefusal(Exception):
 
 
 UsageError = loop_common.LoopUsageError
+_MISSING = object()
 
 
 def now_iso() -> str:
@@ -186,9 +187,14 @@ def normalize_card(raw: object) -> dict:
 
 def load_card(desk: Path, card_id: str) -> dict:
     path = card_path(desk, card_id)
-    payload = lockfile.read_json(path)
-    if not isinstance(payload, dict):
+    try:
+        payload = loop_common.read_json_strict(path, _MISSING)
+    except loop_common.LoopFileError as error:
+        raise UsageError(f"card {card_id} is unreadable: {error}") from error
+    if payload is _MISSING:
         raise UsageError(f"no card {card_id} in {desk}")
+    if not isinstance(payload, dict):
+        raise UsageError(f"card {card_id} in {desk} is not a JSON object")
     return payload
 
 
@@ -326,9 +332,25 @@ def cmd_put(desk: Path, args: argparse.Namespace) -> int:
             target = card_path(desk, cid)
             existing = prior_by_path.get(target)
             if existing is None:
-                on_disk = lockfile.read_json(target)
-                if isinstance(on_disk, dict):
-                    existing = on_disk
+                if args.replace:
+                    on_disk = lockfile.read_json(target)
+                    if isinstance(on_disk, dict):
+                        existing = on_disk
+                else:
+                    try:
+                        on_disk = loop_common.read_json_strict(target, _MISSING)
+                    except loop_common.LoopFileError as error:
+                        raise UsageError(
+                            f"{cid} exists on disk but is unreadable ({error}); "
+                            "fix it or pass --replace to overwrite it"
+                        ) from error
+                    if on_disk is not _MISSING and not isinstance(on_disk, dict):
+                        raise UsageError(
+                            f"{cid} exists on disk but is not a JSON object; "
+                            "fix it or pass --replace to overwrite it"
+                        )
+                    if isinstance(on_disk, dict):
+                        existing = on_disk
             if isinstance(existing, dict):
                 if existing.get("status") in LOCKED_BY_PUT and not args.replace:
                     raise StateRefusal(

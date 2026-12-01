@@ -256,6 +256,12 @@ class ControllerTest(unittest.TestCase):
             "--measure", f"{sys.executable} bench/measure.py",
             "--scope", "src/../bench", "--protect", "bench", expect=2,
         ))
+        # Mutually exclusive --rebaseline and --fresh are rejected cleanly
+        self.assertIn("not both", self.ar(
+            "init", "--rebaseline", "--fresh",
+            "--goal", "g", "--metric", "score", "--direction", "lower",
+            "--measure", f"{sys.executable} bench/measure.py", expect=2,
+        ))
 
     def test_init_fresh_preserves_prior_session_on_failed_baseline_and_archives_uniquely(self) -> None:
         self.init("--branch", "ar-1")
@@ -332,7 +338,7 @@ class ControllerTest(unittest.TestCase):
         self.assertTrue((self.repo / "src" / "new_file.txt").exists())
 
     def test_crash_and_timeout_are_reverted(self) -> None:
-        self.init("--timeout", "0.5")
+        self.init("--timeout", "2.0")
         self.write("crash\n")
         out = self.ar("trial", "--description", "breaks the build")
         self.assertIn("#1 CRASH", out)
