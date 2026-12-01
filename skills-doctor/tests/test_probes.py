@@ -123,10 +123,13 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual(self.gitlab(response({}), response(dict(token, **changes)))[0].status, "unverified")
 
     def test_gitlab_wrong_target_stops_before_admin_query(self):
-        check, recorder = self.run_probe("gitlab-admin", Result(0, "git@other.invalid:g/r"),
-                                         args=("--gitlab-host", "example.invalid"))
-        self.assertEqual(check.status, "denied")
-        self.assertEqual(len(recorder.calls), 1)
+        for bad_remote in ("git@other.invalid:g/r", "example.invalid", "/tmp/example.invalid", r"C:\repos\example.invalid"):
+            with self.subTest(bad_remote=bad_remote):
+                check, recorder = self.run_probe(
+                    "gitlab-admin", Result(0, bad_remote), args=("--gitlab-host", "example.invalid")
+                )
+                self.assertEqual(check.status, "denied")
+                self.assertEqual(len(recorder.calls), 1)
 
     def github(self, member=None, headers="x-oauth-scopes: admin:org"):
         if member is None:

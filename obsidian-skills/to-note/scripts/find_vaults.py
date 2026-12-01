@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 from collections.abc import Iterator, Mapping
@@ -34,10 +35,13 @@ def _safe_resolve(path: Path) -> Path | None:
 
 
 def _coerce_ts(raw: object) -> float:
+    if isinstance(raw, bool):
+        return 0.0
     try:
-        return float(raw or 0)  # type: ignore[arg-type]
+        val = float(raw or 0)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return 0.0
+    return val if math.isfinite(val) else 0.0
 
 
 def registries(home: Path | None = None, env: Mapping[str, str] | None = None) -> list[Path]:
@@ -76,7 +80,9 @@ def registered(
             raw_path = vault.get("path")
             if not isinstance(raw_path, str) or not raw_path.strip():
                 continue
-            entries.append((bool(vault.get("open")), _coerce_ts(vault.get("ts")), Path(raw_path)))
+            entries.append(
+                (bool(vault.get("open")), _coerce_ts(vault.get("ts")), Path(raw_path).expanduser())
+            )
 
     entries.sort(key=lambda item: (not item[0], -item[1], str(item[2])))
     return [("open" if is_open else "recent", path) for is_open, _, path in entries]
@@ -120,7 +126,7 @@ def discover_vaults(
 ) -> list[tuple[str, Path]]:
     """Return deduplicated `(source, resolved_path)` pairs in priority order."""
     environ = env if env is not None else os.environ
-    env_raw = environ.get("OBSIDIAN_VAULT_ROOT")
+    env_raw = (environ.get("OBSIDIAN_VAULT_ROOT") or "").strip()
     if env_raw:
         env_path = Path(env_raw).expanduser()
         resolved = _safe_resolve(env_path)
@@ -150,11 +156,12 @@ def main(
 ) -> int:
     parser = argparse.ArgumentParser(description="Find Obsidian vaults containing a .obsidian directory.")
     parser.parse_args([] if argv is None else argv)
-    if hasattr(sys.stdout, "reconfigure"):
-        try:
-            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        except (OSError, ValueError):
-            pass
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     results = discover_vaults(home=home, env=env)
     if not results:
         print(

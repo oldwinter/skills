@@ -236,7 +236,12 @@ class Probes:
         if remote.code:
             return failed(remote)
         value = remote.stdout.strip()
-        host = hostname(value) if "://" in value else value.split("@")[-1].split(":")[0]
+        if "://" in value:
+            host = hostname(value)
+        elif ":" in value and not value.startswith(("/", "\\")) and not re.match(r"^[A-Za-z]:", value):
+            host = value.split(":", 1)[0].split("@")[-1] or None
+        else:
+            host = None
         if not host or host.lower() != expected_lower:
             return Check("denied", "gitlab-repository-target-mismatch")
         user, error = self.json_command("glab", "api", "user")

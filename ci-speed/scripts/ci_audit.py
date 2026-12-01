@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import re
 import subprocess  # nosec B404 - fixed gh/glab argv
@@ -105,13 +106,28 @@ def _paginate_100(fetch_page: Callable[[int], list[dict[str, Any]]]) -> list[dic
     return items
 
 
-def parse_time(value: str | None) -> dt.datetime | None:
-    if not value:
+def parse_time(value: Any) -> dt.datetime | None:
+    if not isinstance(value, str) or not value.strip():
         return None
     try:
-        return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError:
         return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed
+
+
+def _non_negative_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(parsed):
+        return None
+    return max(0.0, parsed)
 
 
 def seconds(start: dt.datetime | None, end: dt.datetime | None) -> float:
@@ -167,24 +183,67 @@ def _repo_path_from_remote(remote_url: str) -> str | None:
 
 def resolve_repo(explicit: str | None) -> str:
     if explicit:
-        return explicit
+        cleaned = explicit.strip()
+        if not cleaned:
+            raise SystemExit("invalid GitHub repository; pass --repo owner/name")
+        return cleaned
     result = _run_cli(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"])
     if result.returncode != 0:
         raise SystemExit(f"gh repo view failed: {result.stderr.strip()}")
-    return result.stdout.strip()
+    resolved = result.stdout.strip()
+    if not resolved:
+        raise SystemExit("unable to determine GitHub repository; pass --repo owner/name")
+    return resolved
 
 
 def resolve_gitlab_project(explicit: str | None, remote_url: str | None) -> str:
     if explicit:
-        if explicit.isdigit():
-            return explicit
-        if "%" in explicit and "/" not in explicit:
-            return explicit
-        return quote(explicit.strip("/").removesuffix(".git"), safe="")
+        raw = explicit.strip()
+        if raw.isdigit():
+            return raw
+        if "%" in raw and "/" not in raw:
+            return raw
+        cleaned = raw.strip("/").removesuffix(".git")
+        if not cleaned:
+            raise SystemExit("invalid GitLab project; pass --repo group/project or project ID")
+        return quote(cleaned, safe="")
     path = _repo_path_from_remote(remote_url or "")
     if not path:
         raise SystemExit("unable to determine GitLab project; pass --repo group/project or project ID")
     return quote(path, safe="")
+
+
+def _expect_github_runs(payload: Any, label: str) -> list[dict[str, Any]]:
+    if payload is None:
+        return []
+    if isinstance(payload, dict):
+        detail = payload.get("message") or payload.get("error")
+        if detail is not None:
+            raise SystemExit(f"{label} returned an error: {detail}")
+        raise SystemExit(f"{label} returned unexpected JSON object instead of a list")
+    if not isinstance(payload, list):
+        raise SystemExit(f"{label} returned unexpected {type(payload).__name__} instead of a list")
+    return [item for item in payload if isinstance(item, dict)]
+
+
+def _expect_github_jobs(payload: Any, endpoint: str) -> list[dict[str, Any]]:
+    if payload is None:
+        return []
+    if not isinstance(payload, dict):
+        raise SystemExit(
+            f"gh api {endpoint} returned unexpected {type(payload).__name__} instead of a JSON object"
+        )
+    if "jobs" not in payload:
+        detail = payload.get("message") or payload.get("error")
+        if detail is not None:
+            raise SystemExit(f"gh api {endpoint} returned an error: {detail}")
+        raise SystemExit(f"gh api {endpoint} returned JSON object missing 'jobs'")
+    jobs = payload["jobs"]
+    if not isinstance(jobs, list):
+        raise SystemExit(
+            f"gh api {endpoint} returned unexpected 'jobs' type {type(jobs).__name__} instead of a list"
+        )
+    return [job for job in jobs if isinstance(job, dict)]
 
 
 def completed_runs(
@@ -209,7 +268,7 @@ def completed_runs(
     ]
     if workflow:
         args += ["--workflow", workflow]
-    runs = gh_fn(args) or []
+    runs = _expect_github_runs(gh_fn(args), "gh run list")
     return [run for run in runs if run.get("conclusion") in GITHUB_COMPLETED_CONCLUSIONS]
 
 
@@ -219,8 +278,8 @@ def _fetch_github_run_jobs(
     gh: Callable[[list[str]], Any],
 ) -> list[dict[str, Any]]:
     def fetch_page(page: int) -> list[dict[str, Any]]:
-        payload = gh(["api", f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100&page={page}"])
-        return (payload or {}).get("jobs", []) if isinstance(payload, dict) else []
+        endpoint = f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100&page={page}"
+        return _expect_github_jobs(gh(["api", endpoint]), endpoint)
 
     return _paginate_100(fetch_page)
 
@@ -236,6 +295,8 @@ def collate(
     jobs: dict[str, list[dict[str, Any]]] = defaultdict(list)
     steps: dict[str, list[float]] = defaultdict(list)
     for run in runs:
+        if not isinstance(run, dict):
+            continue
         run_id = run.get("databaseId")
         if run_id is None:
             continue
@@ -252,7 +313,10 @@ def collate(
             setup = 0.0
             work = 0.0
             slow_steps: list[tuple[str, float]] = []
-            for step in job.get("steps") or []:
+            raw_steps = job.get("steps")
+            for step in raw_steps if isinstance(raw_steps, list) else []:
+                if not isinstance(step, dict):
+                    continue
                 duration = seconds(
                     parse_time(step.get("started_at")), parse_time(step.get("completed_at"))
                 )
@@ -429,13 +493,13 @@ def collate_gitlab(
             continue
         for job in _fetch_gitlab_pipeline_jobs(project, pid, host, glab_fn):
             status = job.get("status")
-            duration = job.get("duration")
+            duration = _non_negative_float(job.get("duration"))
             raw_name = job.get("name")
             if status not in GITLAB_COMPLETED_STATUSES or duration is None or not raw_name:
                 continue
             name = str(raw_name)
-            queue_s = round(float(job.get("queued_duration") or 0.0), 1)
-            total_s = round(float(duration), 1)
+            queue_s = round(_non_negative_float(job.get("queued_duration")) or 0.0, 1)
+            total_s = round(duration, 1)
             setup_s: float | None = None
             work_s: float | None = None
             slow_steps: list[tuple[str, float]] = []
@@ -524,11 +588,12 @@ def print_report(summary: dict[str, Any], repo: str, scope: str | None) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        try:
-            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        except (OSError, ValueError):
-            pass
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
 
     parser = argparse.ArgumentParser(
         description="Split GitHub Actions or GitLab CI job time into queue, setup, and run"

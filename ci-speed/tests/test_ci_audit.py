@@ -39,6 +39,12 @@ class ParseTimeTests(unittest.TestCase):
     def test_none_and_invalid_strings_stay_none(self) -> None:
         self.assertIsNone(ci_audit.parse_time(None))
         self.assertIsNone(ci_audit.parse_time("not-a-timestamp"))
+        self.assertIsNone(ci_audit.parse_time(12345))  # type: ignore[arg-type]
+
+    def test_naive_timestamp_normalizes_to_utc_for_seconds(self) -> None:
+        naive = ci_audit.parse_time("2026-01-01T12:00:10")
+        self.assertIsNotNone(naive)
+        self.assertEqual(ci_audit.seconds(START, naive), 10.0)
 
 
 class SummarizeTests(unittest.TestCase):
@@ -286,10 +292,73 @@ class CollationAndPaginationTests(unittest.TestCase):
             [None, {"id": 9}],
             self.pattern,
             trace_samples=0,
-            glab=lambda *a, **k: [None, {"id": 10, "name": "build", "status": "success", "duration": 12.0, "queued_duration": 2.0}],
+            glab=lambda *a, **k: [
+                None,
+                {"id": 11, "name": "bad-dur", "status": "success", "duration": "NaN", "queued_duration": -5},
+                {"id": 10, "name": "build", "status": "success", "duration": 12.0, "queued_duration": -2.0},
+            ],
         )
+        self.assertNotIn("bad-dur", collated["jobs"])
         self.assertEqual(len(collated["jobs"]["build"]), 1)
         self.assertEqual(collated["jobs"]["build"][0]["total"], 12.0)
+        self.assertEqual(collated["jobs"]["build"][0]["queue"], 0.0)
+
+    def test_github_surfaces_error_payloads_and_skips_non_dict_entries(self) -> None:
+        # Empty response maps cleanly to empty
+        self.assertEqual(ci_audit.completed_runs("o/r", None, 5, gh=lambda _a: None), [])
+        self.assertEqual(
+            ci_audit.collate("o/r", [{"databaseId": 1}], self.pattern, gh=lambda _a: None)["jobs"],
+            {},
+        )
+
+        # Error dicts and unexpected payload shapes fail loudly via SystemExit
+        for payload, expected in (
+            ({"message": "API rate limit exceeded"}, "API rate limit exceeded"),
+            ({"unexpected": True}, "unexpected JSON object"),
+            ("bad-response", "unexpected str"),
+        ):
+            with self.subTest(runs_payload=payload):
+                with self.assertRaises(SystemExit) as ctx:
+                    ci_audit.completed_runs("o/r", None, 5, gh=lambda _a: payload)
+                self.assertIn(expected, str(ctx.exception))
+
+        for payload, expected in (
+            ({"message": "404 Not Found"}, "404 Not Found"),
+            ({"jobs": None}, "unexpected 'jobs' type NoneType"),
+            (["not-an-object"], "unexpected list"),
+        ):
+            with self.subTest(jobs_payload=payload):
+                with self.assertRaises(SystemExit) as ctx:
+                    ci_audit.collate("o/r", [{"databaseId": 1}], self.pattern, gh=lambda _a: payload)
+                self.assertIn(expected, str(ctx.exception))
+
+        # Non-dict list elements in runs/jobs/steps are skipped safely
+        runs = ci_audit.completed_runs(
+            "o/r", None, 5, gh=lambda _a: [None, "junk", {"databaseId": 7, "conclusion": "success"}]
+        )
+        self.assertEqual([r["databaseId"] for r in runs], [7])
+        collated = ci_audit.collate(
+            "o/r",
+            [None, *runs],
+            self.pattern,
+            gh=lambda _a: {
+                "jobs": [
+                    None,
+                    {
+                        "name": "test",
+                        "conclusion": "success",
+                        "created_at": "2026-01-01T12:00:00Z",
+                        "started_at": "2026-01-01T12:00:05Z",
+                        "completed_at": "2026-01-01T12:00:15Z",
+                        "steps": [
+                            None,
+                            {"name": "Pytest", "started_at": "2026-01-01T12:00:05Z", "completed_at": "2026-01-01T12:00:15Z"},
+                        ],
+                    },
+                ]
+            },
+        )
+        self.assertEqual(collated["jobs"]["test"][0]["work"], 10.0)
 
 
 class GitLabHelpersTests(unittest.TestCase):
@@ -325,6 +394,9 @@ class GitLabHelpersTests(unittest.TestCase):
             ci_audit.resolve_gitlab_project(None, "git@gitlab.example.com:group/repo.git"),
             "group%2Frepo",
         )
+        for bad in ("/", ".git", "///"):
+            with self.assertRaises(SystemExit):
+                ci_audit.resolve_gitlab_project(bad, None)
 
     def test_split_gitlab_trace_with_iso_timestamps_and_build_script(self) -> None:
         trace = "\n".join(
@@ -426,6 +498,14 @@ class MainTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx:
                 ci_audit.run_gh(["run", "list"])
             self.assertIn("not found on PATH", str(ctx.exception))
+
+        # Empty `gh repo view` stdout fails cleanly instead of querying repos//actions
+        import subprocess as _sub
+
+        with patch.object(ci_audit, "_run_cli", return_value=_sub.CompletedProcess(["gh"], 0, "  \n", "")):
+            with self.assertRaises(SystemExit) as ctx:
+                ci_audit.resolve_repo(None)
+            self.assertIn("unable to determine GitHub repository", str(ctx.exception))
 
 
 if __name__ == "__main__":

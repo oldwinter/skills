@@ -208,6 +208,9 @@ class DiagnosisTests(unittest.TestCase):
             ("--all", "--catalog", ".skills-doctor.json", "--live", "github"),
             ("--validate-catalog",),
             ("--timeout", "0"),
+            ("--github-org", ""),
+            ("--aws-account", ""),
+            ("--gitlab-host", ""),
             ("--gitlab-host", "https://example.invalid"),
             ("--gitlab-host", "-bad.example"),
             ("--aws-profile", "--injected-flag"),
@@ -255,11 +258,21 @@ class DiagnosisTests(unittest.TestCase):
 
     def test_absolute_evidence_source_rejected_even_inside_repo(self):
         abs_entry = str(self.root / ".claude/skills/example/SKILL.md")
-        self.catalog["skills"]["example"]["sources"].append(abs_entry)
+        for bad_source in (abs_entry, "/etc/passwd.md", r".claude\skills\example\SKILL.md", "C:SKILL.md"):
+            with self.subTest(bad_source=bad_source):
+                data = copy.deepcopy(self.catalog)
+                data["skills"]["example"]["sources"].append(bad_source)
+                path = self.root / ".skills-doctor.json"
+                path.write_text(json.dumps(data), encoding="utf-8")
+                with self.assertRaisesRegex(CatalogError, "relative path"):
+                    load_catalog(self.root, path, discover_skills(self.root))
+
+    def test_non_utf8_catalog_raises_catalog_error_not_traceback(self):
         path = self.root / ".skills-doctor.json"
-        path.write_text(json.dumps(self.catalog), encoding="utf-8")
-        with self.assertRaisesRegex(CatalogError, "relative path"):
-            load_catalog(self.root, path, discover_skills(self.root))
+        path.write_bytes(b"\xff\xfe\x00invalid-utf8")
+        code, _, stderr = self.invoke("--catalog", path.name, "--validate-catalog")
+        self.assertEqual(code, 2)
+        self.assertIn("Invalid catalog", stderr)
 
 
 class ProcessTests(unittest.TestCase):
@@ -285,7 +298,13 @@ class ProcessTests(unittest.TestCase):
             fixture(target)
             result = subprocess.run(
                 [sys.executable, str(installed / "scripts/doctor.py"), "--all", "--format", "json"],
-                cwd=target, env=dict(os.environ, PYTHONPATH=""), capture_output=True, text=True, timeout=10,
+                cwd=target,
+                env=dict(os.environ, PYTHONPATH=""),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
             )
             self.assertEqual(result.returncode, 3, result.stderr)
             report = json.loads(result.stdout)
@@ -302,7 +321,12 @@ class ProcessTests(unittest.TestCase):
             env["PYTHONPATH"] = ""
             result = subprocess.run(
                 [sys.executable, str(SKILL / "scripts/doctor.py"), "--repo-root", str(target), "--format", "json"],
-                env=env, capture_output=True, text=True, timeout=10,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
             )
             self.assertEqual(result.returncode, 3, result.stderr)
             self.assertNotIn("FIXTURE_SENSITIVE_MARKER", result.stdout + result.stderr)

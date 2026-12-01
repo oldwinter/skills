@@ -84,7 +84,7 @@ def load_catalog(root: Path, path: Path, discovered: dict[str, Path]) -> dict:
         raise CatalogError("Catalog must stay inside the selected repository")
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise CatalogError(f"Invalid catalog ({type(error).__name__})") from None
 
     if not isinstance(data, dict) or set(data) != {"version", "capabilities", "skills"} or (
@@ -144,7 +144,13 @@ def load_catalog(root: Path, path: Path, discovered: dict[str, Path]) -> dict:
             if not isinstance(source, str) or not source.strip():
                 raise CatalogError(f"Invalid evidence source: {name}")
             src_path = Path(source)
-            if src_path.is_absolute() or ".." in src_path.parts:
+            if (
+                "\\" in source
+                or source.startswith("/")
+                or re.match(r"^[A-Za-z]:", source)
+                or src_path.is_absolute()
+                or ".." in src_path.parts
+            ):
                 raise CatalogError(f"Evidence source must be a relative path inside the repository: {name}")
             resolved = (resolved_root / src_path).resolve()
             if not resolved.is_relative_to(resolved_root) or not resolved.is_file():

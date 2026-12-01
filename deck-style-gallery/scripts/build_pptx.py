@@ -28,12 +28,25 @@ def build_deck(out: str, slides: list[str]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     args = sys.argv[1:] if argv is None else argv
     if len(args) < 2:
         print("usage: python3 build_pptx.py deck.pptx slide-1.png [slide-2.png ...]", file=sys.stderr)
         return 2
     out, slides = args[0], args[1:]
-    build_deck(out, slides)
+    try:
+        build_deck(out, slides)
+    except ModuleNotFoundError:
+        print("build_pptx: python-pptx is required; install it in a venv first", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"build_pptx: {exc}", file=sys.stderr)
+        return 2
     print(out, len(slides), "slides")
     return 0
 

@@ -133,14 +133,27 @@ def vendor_html_file(html_path: Path) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     args = sys.argv[1:] if argv is None else argv
     if not args:
         print("usage: python3 vendor_fonts.py slide-1.html [slide-2.html ...]", file=sys.stderr)
         return 2
     for raw in args:
         html = Path(raw)
-        if vendor_html_file(html):
-            print(f"{html}: vendored")
+        if not html.is_file():
+            print(f"vendor_fonts: file not found: {html}", file=sys.stderr)
+            return 2
+        try:
+            if vendor_html_file(html):
+                print(f"{html}: vendored")
+        except (OSError, UnicodeError) as exc:
+            print(f"vendor_fonts: cannot process {html}: {exc}", file=sys.stderr)
+            return 2
     return 0
 
 

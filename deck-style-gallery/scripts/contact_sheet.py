@@ -35,12 +35,25 @@ def build_sheet(out: str, imgs: list[str]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     args = sys.argv[1:] if argv is None else argv
     if len(args) < 2:
         print("usage: python3 contact_sheet.py sheet.png slide-1.png [slide-2.png ...]", file=sys.stderr)
         return 2
     out, imgs = args[0], args[1:]
-    build_sheet(out, imgs)
+    try:
+        build_sheet(out, imgs)
+    except ModuleNotFoundError:
+        print("contact_sheet: Pillow (PIL) is required; install it in a venv first", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"contact_sheet: {exc}", file=sys.stderr)
+        return 2
     print(out)
     return 0
 
