@@ -157,13 +157,17 @@ def card_path(desk: Path, card_id: str) -> Path:
     return Path(desk) / f"{safe}.json"
 
 
+def _is_valid_card_id(raw_id: object) -> bool:
+    return isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool) and bool(str(raw_id).strip())
+
+
 def normalize_card(raw: object) -> dict:
     if not isinstance(raw, dict):
         raise UsageError("a card must be a JSON object")
     card = dict(CARD_DEFAULTS)
     card.update(raw)
-    if not card.get("id"):
-        raise UsageError("a card needs an id")
+    if not _is_valid_card_id(card.get("id")):
+        raise UsageError("a card needs a non-empty string or integer id")
     # Validate id filename token early
     loop_common.sanitize_filename_token(str(card["id"]), label="card id")
     if card["kind"] not in KINDS:
@@ -231,24 +235,39 @@ def _mutate_card(
         lockfile.release(desk, lock_name, token=taken.get("token"))
 
 
-def read_cards(desk: Path, statuses: tuple[str, ...] | None = None) -> list[dict]:
+def _reconfigure_stdio() -> None:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
+def _iter_card_files(desk: Path, statuses: tuple[str, ...] | None = None) -> list[tuple[Path, dict]]:
     if not Path(desk).is_dir():
         return []
-    cards: list[dict] = []
+    items: list[tuple[Path, dict]] = []
     for path in sorted(Path(desk).glob("*.json")):
         payload = lockfile.read_json(path)
-        if not isinstance(payload, dict) or "id" not in payload:
+        if not isinstance(payload, dict):
+            continue
+        if not _is_valid_card_id(payload.get("id")):
             continue
         if statuses is not None and payload.get("status") not in statuses:
             continue
-        cards.append(payload)
-    cards.sort(key=lambda card: (_safe_int(card.get("order"), 0), str(card.get("id"))))
-    return cards
+        items.append((path, payload))
+    items.sort(key=lambda item: (_safe_int(item[1].get("order"), 0), str(item[1].get("id"))))
+    return items
+
+
+def read_cards(desk: Path, statuses: tuple[str, ...] | None = None) -> list[dict]:
+    return [card for _, card in _iter_card_files(desk, statuses)]
 
 
 def parse_cards(text: str) -> list[dict]:
     """Accept one card object, an array of cards, or one card per JSON line."""
-    text = text.strip()
+    text = text.lstrip("\ufeff").strip()
     if not text:
         raise UsageError("no card data on stdin")
     try:
@@ -539,13 +558,12 @@ def cmd_gc(desk: Path, args: argparse.Namespace) -> int:
     archive = desk / "archive"
     cutoff = lockfile.utc_now() - timedelta(days=args.older_than_days)
     moved: list[str] = []
-    for card in read_cards(desk, ("sent", "dropped")):
+    for source, card in _iter_card_files(desk, ("sent", "dropped")):
         stamp = card.get("sentAt") or card.get("droppedAt") or card.get("createdAt")
         when = lockfile.parse_iso(str(stamp or ""))
         if when is None or when > cutoff:
             continue
         archive.mkdir(parents=True, exist_ok=True)
-        source = card_path(desk, card["id"])
         try:
             os.replace(source, archive / source.name)
         except OSError as error:
@@ -787,6 +805,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _reconfigure_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

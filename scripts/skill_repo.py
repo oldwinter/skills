@@ -14,6 +14,7 @@ import importlib.machinery
 import importlib.util
 import os
 import re
+import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,6 +47,16 @@ class FrontmatterResult:
     description: str | None = None
     manual: bool | None = None
     errors: list[str] = field(default_factory=list)
+
+
+def reconfigure_stdio() -> None:
+    """Ensure stdout/stderr use UTF-8 with replacement (prevents Windows CP1252 crashes)."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
 
 
 def load_script_module(path: Path, name: str) -> ModuleType:

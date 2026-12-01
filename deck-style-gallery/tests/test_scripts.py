@@ -116,9 +116,17 @@ class VendorFontsTests(unittest.TestCase):
         with contextlib.redirect_stderr(buf):
             self.assertEqual(vendor_fonts.main([]), 2)
 
-        # CJK-only link with single quotes should NOT be rewritten or reported as vendored
+        # Missing file and directory inputs return exit 2 cleanly instead of traceback
         with tempfile.TemporaryDirectory() as tmpdir:
-            html = Path(tmpdir) / "cjk.html"
+            root = Path(tmpdir)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(vendor_fonts.main([str(root / "missing.html")]), 2)
+                self.assertEqual(vendor_fonts.main([str(root)]), 2)
+            self.assertIn("file not found", err.getvalue())
+
+            # CJK-only link with single quotes should NOT be rewritten or reported as vendored
+            html = root / "cjk.html"
             original = "<link rel='stylesheet' href='https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400&display=swap'>\n"
             html.write_text(original, encoding="utf-8")
             self.assertFalse(vendor_fonts.vendor_html_file(html))
@@ -218,6 +226,18 @@ class ContactSheetAndPptxTests(unittest.TestCase):
         self.assertEqual(added[0][4], 6858000)   # exact 16:9 height EMU
         self.assertIn(("save", "deck.pptx"), added)
 
+        # Missing optional runtime dependencies exit 2 cleanly instead of traceback
+        with patch.dict(sys.modules, {"PIL": None, "PIL.Image": None}):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(contact_sheet.main(["out.png", "a.png"]), 2)
+            self.assertIn("Pillow", err.getvalue())
+        with patch.dict(sys.modules, {"pptx": None, "pptx.util": None}):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(build_pptx.main(["deck.pptx", "s1.png"]), 2)
+            self.assertIn("python-pptx", err.getvalue())
+
 
 class RenderCjsTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
@@ -264,11 +284,27 @@ class RenderCjsTests(unittest.TestCase):
             env = dict(os.environ, PLAYWRIGHT_CORE=str(mock_pw), SLIDE_TRIES="2")
 
             # Empty args exits 2
-            empty = subprocess.run(["node", str(render)], env=env, capture_output=True, text=True, check=False)
+            empty = subprocess.run(
+                ["node", str(render)],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
             self.assertEqual(empty.returncode, 2)
 
             # --check prints ok
-            chk = subprocess.run(["node", str(render), "--check"], env=env, capture_output=True, text=True, check=False)
+            chk = subprocess.run(
+                ["node", str(render), "--check"],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
             self.assertEqual(chk.returncode, 0, chk.stderr)
             self.assertIn("ok mock-1.0", chk.stdout)
 
@@ -292,16 +328,19 @@ class RenderCjsTests(unittest.TestCase):
             self.assertIn("my slide #1.png", logged)
             self.assertIn("slide.txt.png", logged)
 
-            # Missing input fails fast without launching retries
-            missing = subprocess.run(
-                ["node", str(render), str(tmp / "does-not-exist.html")],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(missing.returncode, 1)
-            self.assertIn("file not found", missing.stderr)
+            # Missing input and directory input fail fast without launching retries
+            for bad_input in (tmp / "does-not-exist.html", tmp):
+                missing = subprocess.run(
+                    ["node", str(render), str(bad_input)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                )
+                self.assertEqual(missing.returncode, 1)
+                self.assertIn("file not found", missing.stderr)
 
             # Float SLIDE_TRIES is rejected with exit 2
             bad_tries = subprocess.run(
@@ -309,6 +348,8 @@ class RenderCjsTests(unittest.TestCase):
                 env=dict(env, SLIDE_TRIES="0.5"),
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
             self.assertEqual(bad_tries.returncode, 2)
@@ -429,6 +470,15 @@ class RenderCjsTests(unittest.TestCase):
                 forbid_shot=False,
             )
             self.assertEqual(cjk_only.returncode, 0, cjk_only.stdout + cjk_only.stderr)
+
+            # Google Fonts CSS v1 pipe-separated Latin|CJK stylesheet still requires Latin faces
+            v1_pipe_failed = run_eval_case(
+                ["https://fonts.googleapis.com/css?family=Inter|Noto+Sans+SC"],
+                [{"family": "Noto Sans SC", "weight": "400", "status": "loaded"}],
+                forbid_shot=True,
+            )
+            self.assertEqual(v1_pipe_failed.returncode, 1, v1_pipe_failed.stdout + v1_pipe_failed.stderr)
+            self.assertIn("stylesheet failed", v1_pipe_failed.stdout)
 
 
 if __name__ == "__main__":

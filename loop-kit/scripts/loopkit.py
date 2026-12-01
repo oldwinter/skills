@@ -128,12 +128,45 @@ def load_config(repo_root: Path) -> dict | None:
     return payload if isinstance(payload, dict) else None
 
 
+def _reconfigure_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
+def _resolve_repo_file(repo_root: Path, raw_path: object, label: str) -> Path:
+    """Resolve a repo-relative file path and refuse any path escaping repo_root."""
+    if not isinstance(raw_path, str):
+        raise UsageError(f"{label} must be a string path, got {type(raw_path).__name__}")
+    text = raw_path.strip()
+    if not text:
+        raise UsageError(f"{label} cannot be empty")
+    if "\0" in text:
+        raise UsageError(f"{label} cannot contain NUL bytes")
+    if Path(text).is_absolute() or text.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", text):
+        raise UsageError(f"{label} {text!r} must be a relative path inside {repo_root}")
+    root_resolved = Path(repo_root).resolve()
+    try:
+        target = (root_resolved / text).resolve()
+    except (OSError, ValueError) as error:
+        raise UsageError(f"{label} {text!r} is not a valid path: {error}") from error
+    if not _is_inside(target, root_resolved) or target == root_resolved:
+        raise UsageError(f"{label} {text!r} must stay inside repository {root_resolved}")
+    return target
+
+
 def build_config(existing: dict | None, args: argparse.Namespace, repo_root: Path) -> dict:
     config = loop_common.apply_config_defaults(existing or {})
 
     detected = remote_repo(repo_root)
     if args.repo:
-        config["repo"] = args.repo
+        cleaned_repo = str(args.repo).strip()
+        if not loop_common.REPO_NAME_RE.fullmatch(cleaned_repo):
+            raise UsageError(f"invalid --repo {args.repo!r}: expected owner/name")
+        config["repo"] = cleaned_repo
     elif not config.get("repo"):
         config["repo"] = detected
     if args.project:
@@ -218,9 +251,7 @@ def render_template(text: str, config: dict) -> str:
         "rulesPath": str(config.get("rulesPath") or ".agents/rules/acceptance.md"),
         "agentsPath": str(config.get("agentsPath") or "AGENTS.md"),
     }
-    for key, value in values.items():
-        text = text.replace("{{" + key + "}}", value)
-    return text
+    return re.sub(r"\{\{([A-Za-z]+)\}\}", lambda m: values.get(m.group(1), m.group(0)), text)
 
 
 def template_text(name: str, config: dict, templates_dir: Path | None = None) -> str:
@@ -237,7 +268,10 @@ def update_agents_block(repo_root: Path, config: dict, templates_dir: Path | Non
     """Insert or replace the loop-kit block. Returns (changed, detail)."""
     block = template_text("agents-block.md", config, templates_dir).strip()
     marked = f"{BLOCK_BEGIN}\n{block}\n{BLOCK_END}"
-    path = Path(repo_root) / str(config.get("agentsPath") or "AGENTS.md")
+    raw_agents = config.get("agentsPath")
+    path = _resolve_repo_file(
+        repo_root, "AGENTS.md" if raw_agents is None else raw_agents, "agentsPath"
+    )
     existing = ""
     if path.exists():
         try:
@@ -436,16 +470,27 @@ def _check_repo_files_rows(repo_root: Path, config: dict | None) -> list[dict]:
     rows: list[dict] = []
     for key, label in (("lessonsPath", "lessons file"), ("rulesPath", "rules file")):
         relative = (config or {}).get(key)
-        if not relative:
+        if relative is None or relative == "":
             rows.append(make_check(label, "FAIL", f"config has no {key}"))
             continue
-        target = Path(repo_root) / str(relative)
+        try:
+            target = _resolve_repo_file(repo_root, relative, key)
+        except UsageError as error:
+            rows.append(make_check(label, "FAIL", str(error)))
+            continue
         if target.is_file():
             rows.append(make_check(label, "PASS", str(target)))
         else:
             rows.append(make_check(label, "FAIL", f"{target} is missing: run loopkit.py init"))
 
-    agents_path = Path(repo_root) / str((config or {}).get("agentsPath") or "AGENTS.md")
+    try:
+        raw_agents = (config or {}).get("agentsPath")
+        agents_path = _resolve_repo_file(
+            repo_root, "AGENTS.md" if raw_agents is None else raw_agents, "agentsPath"
+        )
+    except UsageError as error:
+        rows.append(make_check("AGENTS.md block", "FAIL", str(error)))
+        return rows
     if not agents_path.is_file():
         rows.append(make_check("AGENTS.md block", "FAIL", f"{agents_path} is missing"))
     else:
@@ -621,13 +666,16 @@ def cmd_init(args: argparse.Namespace) -> int:
             f"state directory {state_dir} must live outside repository {repo_root}; "
             "pass an external --state-dir"
         )
+    resolved_targets: dict[str, Path] = {}
+    for key in (*TEMPLATE_FILES.keys(), "agentsPath"):
+        resolved_targets[key] = _resolve_repo_file(repo_root, config.get(key), key)
     lockfile.write_json(config_path(repo_root), config)
     print(f"config   {config_path(repo_root)}")
     for created in create_state(state_dir):
         print(f"state    {created}")
     templates_dir = Path(args.templates) if args.templates else None
     for key, template_name in TEMPLATE_FILES.items():
-        target = repo_root / str(config[key])
+        target = resolved_targets[key]
         if target.exists():
             print(f"kept     {target} (already there)")
             continue
@@ -871,6 +919,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _reconfigure_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

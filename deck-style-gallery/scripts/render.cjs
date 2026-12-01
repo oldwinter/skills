@@ -62,7 +62,13 @@ const TRIES = positiveInt(process.env.SLIDE_TRIES, 6, 'SLIDE_TRIES');
   }
 
   const opts = process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {};
-  const browser = await chromium.launch(opts);
+  let browser;
+  try {
+    browser = await chromium.launch(opts);
+  } catch (err) {
+    console.error(`render.cjs: failed to launch Chromium: ${err && err.message || err}`);
+    process.exit(1);
+  }
   let failed = 0;
   try {
     if (args[0] === '--check') {
@@ -72,7 +78,13 @@ const TRIES = positiveInt(process.env.SLIDE_TRIES, 6, 'SLIDE_TRIES');
     const cjkSource = CJK_RE.source;
     for (const f of args) {
       const inp = path.resolve(f);
-      if (!fs.existsSync(inp)) {
+      let isFile = false;
+      try {
+        isFile = fs.statSync(inp).isFile();
+      } catch {
+        isFile = false;
+      }
+      if (!isFile) {
         failed++;
         console.error(`${f}: file not found`);
         continue;
@@ -95,7 +107,10 @@ const TRIES = positiveInt(process.env.SLIDE_TRIES, 6, 'SLIDE_TRIES');
                 needsLatinSheet = true;
               } else if (href.includes('fonts.googleapis')) {
                 try {
-                  const params = new URL(href, location.href).searchParams.getAll('family');
+                  const params = new URL(href, location.href).searchParams
+                    .getAll('family')
+                    .flatMap(raw => raw.split('|'))
+                    .filter(Boolean);
                   if (!params.length || params.some(fam => !cjkRe.test(fam.split(':')[0].replace(/\+/g, ' ')))) {
                     needsLatinSheet = true;
                   }

@@ -38,11 +38,13 @@ class FindVaultsTests(unittest.TestCase):
         found = find_vaults.discover_vaults(home=self.home, env={"OBSIDIAN_VAULT_ROOT": str(v_env)})
         self.assertEqual(found, [("env", v_env)])
 
-        # Non-vault OBSIDIAN_VAULT_ROOT falls through to registries
+        # Non-vault or whitespace-only OBSIDIAN_VAULT_ROOT falls through to registries
         not_vault = self.home / "plain"
         not_vault.mkdir()
         found2 = find_vaults.discover_vaults(home=self.home, env={"OBSIDIAN_VAULT_ROOT": str(not_vault)})
         self.assertEqual(found2, [("open", v_reg)])
+        found3 = find_vaults.discover_vaults(home=self.home, env={"OBSIDIAN_VAULT_ROOT": "   "})
+        self.assertEqual(found3, [("open", v_reg)])
 
     def test_empty_xdg_and_appdata_do_not_probe_cwd(self) -> None:
         regs = find_vaults.registries(home=self.home, env={"XDG_CONFIG_HOME": "", "APPDATA": ""})
@@ -94,6 +96,30 @@ class FindVaultsTests(unittest.TestCase):
 
         found = find_vaults.discover_vaults(home=self.home, env={})
         self.assertEqual(found, [("open", v_open_flatpak), ("recent", v_recent)])
+
+        # Non-finite and boolean timestamps coerce cleanly to 0.0 without breaking sort
+        for weird_ts in ("NaN", "inf", "-inf", True, False, None, "abc"):
+            self.assertEqual(find_vaults._coerce_ts(weird_ts), 0.0, weird_ts)
+
+    def test_nul_bytes_in_env_and_registry_do_not_crash(self) -> None:
+        v_ok = make_vault(self.home / "good-vault")
+        xdg_reg = self.home / ".config" / "obsidian" / "obsidian.json"
+        xdg_reg.parent.mkdir(parents=True)
+        xdg_reg.write_text(
+            json.dumps(
+                {
+                    "vaults": {
+                        "bad": {"path": "bad\x00path", "open": True, "ts": 999},
+                        "ok": {"path": str(v_ok), "ts": 100},
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        found = find_vaults.discover_vaults(home=self.home, env={"OBSIDIAN_VAULT_ROOT": "foo\x00bar"})
+        self.assertEqual(found, [("recent", v_ok)])
+        self.assertFalse(find_vaults._safe_is_vault(Path("a\x00b")))
+        self.assertIsNone(find_vaults._safe_resolve(Path("a\x00b")))
 
     def test_fallback_search_respects_depth_skip_and_nested_stop(self) -> None:
         ok_depth = make_vault(self.home / "a" / "b" / "c" / "ok")  # depth 4

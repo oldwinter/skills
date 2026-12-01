@@ -79,7 +79,11 @@ def _resolve_reference(root: Path, reference: str) -> tuple[Path | None, str | N
         return None, "empty file reference"
     if "\0" in reference:
         return None, "NUL character in file reference"
-    if Path(reference).is_absolute():
+    if (
+        Path(reference).is_absolute()
+        or reference.startswith(("/", "\\"))
+        or re.match(r"^[A-Za-z]:", reference)
+    ):
         return None, f"reference outside vault: {reference}"
     try:
         target = (root / reference).resolve()
@@ -233,11 +237,12 @@ def validate_canvases(vault: Path, files: list[Path]) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        try:
-            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        except (OSError, ValueError):
-            pass
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vault", type=Path, required=True, help="Root used by file nodes")
     parser.add_argument("files", type=Path, nargs="+", help="Canvas paths, relative to vault")

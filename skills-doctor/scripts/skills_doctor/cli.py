@@ -176,11 +176,12 @@ def markdown(report: dict) -> str:
 
 
 def main(argv=None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        try:
-            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        except (OSError, ValueError):
-            pass
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     argparser = parser()
     options = argparser.parse_args(argv)
     if not 1 <= options.timeout <= 30:
@@ -189,11 +190,11 @@ def main(argv=None) -> int:
         argparser.error("--live requires an explicitly selected --skill; catalog validation is offline")
     if (options.live or options.validate_catalog) and not options.catalog:
         argparser.error("--live and --validate-catalog require a target-local --catalog")
-    if options.github_org and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", options.github_org):
+    if options.github_org is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", options.github_org):
         argparser.error("Invalid GitHub organization slug")
-    if options.aws_account and not re.fullmatch(r"\d{12}", options.aws_account):
+    if options.aws_account is not None and not re.fullmatch(r"\d{12}", options.aws_account):
         argparser.error("AWS account must have 12 digits")
-    if options.gitlab_host and not HOSTNAME_RE.fullmatch(options.gitlab_host):
+    if options.gitlab_host is not None and not HOSTNAME_RE.fullmatch(options.gitlab_host):
         argparser.error("Expected GitLab host must not include credentials, paths or a port")
     for flag_name, value in (
         ("--aws-profile", options.aws_profile),

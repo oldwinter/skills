@@ -340,13 +340,13 @@ def render_chart(state: State) -> str:
         if value is None:
             dots.append(
                 f'<text x="{x(index):.1f}" y="{height - pad + 16}" fill="var(--bad)" '
-                f'text-anchor="middle" font-size="12">x<title>#{run} {status}</title></text>'
+                f'text-anchor="middle" font-size="12">x<title>#{run} {html.escape(status)}</title></text>'
             )
             continue
         color = {"keep": "var(--keep)", "baseline": "var(--ink)"}.get(status, "var(--muted)")
         dots.append(
             f'<circle cx="{x(index):.1f}" cy="{y(value):.1f}" r="4" fill="{color}">'
-            f"<title>#{run} {status} {fmt(value)}</title></circle>"
+            f"<title>#{run} {html.escape(status)} {html.escape(fmt(value))}</title></circle>"
         )
     return (
         f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="metric per trial">'
@@ -371,11 +371,12 @@ def render_html(state: State, ideas: str) -> str:
         asi = trial.get("asi") or {}
         extra = "; ".join(f"{html.escape(k)}: {html.escape(str(v))}" for k, v in asi.items())
         detail = " ".join(x for x in (html.escape(trial.get("hypothesis") or ""), extra, notes) if x)
+        safe_status = html.escape(eff_status, quote=True)
         rows.append(
-            f'<tr class="{eff_status}"><td>#{trial["run"]}</td><td>{eff_status}</td>'
+            f'<tr class="{safe_status}"><td>#{trial["run"]}</td><td>{safe_status}</td>'
             f'<td class="num">{fmt(trial.get("metric"))}</td>'
             f'<td class="num">{pct(trial.get("metric"), trial.get("best_before")) if trial.get("metric") is not None else "-"}</td>'
-            f'<td><code>{short(trial.get("commit"))}</code></td><td>{html.escape(trial["description"])}</td>'
+            f'<td><code>{html.escape(short(trial.get("commit")), quote=True)}</code></td><td>{html.escape(trial["description"])}</td>'
             f'<td class="muted">{detail}</td></tr>'
         )
     summary = format_counts(state.counts())
@@ -399,7 +400,7 @@ tr.keep td:nth-child(2) {{ color:var(--keep); font-weight:600; }} tr.undone td:n
 pre {{ white-space:pre-wrap; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px; }}
 </style></head><body><main>
 <h1>{html.escape(config['goal'])}</h1>
-<div class="muted">branch <code>{html.escape(config['branch'])}</code> | {html.escape(name)} ({config['metric']['direction']} is better) | measure <code>{html.escape(config['measure'])}</code></div>
+<div class="muted">branch <code>{html.escape(config['branch'])}</code> | {html.escape(name)} ({html.escape(str(config['metric']['direction']), quote=True)} is better) | measure <code>{html.escape(config['measure'])}</code></div>
 <div class="cards">
 <div class="card"><span class="muted">baseline</span><b>{fmt(state.baseline['metric'])}</b></div>
 <div class="card"><span class="muted">best</span><b>{fmt(state.best_metric)}</b><span class="muted">{pct(state.best_metric, state.baseline['metric'])}</span></div>

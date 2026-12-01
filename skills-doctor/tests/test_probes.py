@@ -123,10 +123,39 @@ class ProbeTests(unittest.TestCase):
             self.assertEqual(self.gitlab(response({}), response(dict(token, **changes)))[0].status, "unverified")
 
     def test_gitlab_wrong_target_stops_before_admin_query(self):
-        check, recorder = self.run_probe("gitlab-admin", Result(0, "git@other.invalid:g/r"),
-                                         args=("--gitlab-host", "example.invalid"))
-        self.assertEqual(check.status, "denied")
-        self.assertEqual(len(recorder.calls), 1)
+        bad_remotes = (
+            "git@other.invalid:g/r",
+            "example.invalid",
+            "/tmp/example.invalid",
+            "/tmp/example.invalid:g/r",
+            r"C:\repos\example.invalid",
+            "C:example.invalid",
+            "subdir/git@example.invalid:group/repo",
+            "./git@example.invalid:group/repo",
+            "git@evil.com/x@example.invalid:group/repo",
+            "user@evil.com@example.invalid:group/repo",
+            "foo bar@example.invalid:group/repo",
+            r"sub\git@example.invalid:group/repo",
+            "example.invalid:",
+        )
+        for bad_remote in bad_remotes:
+            with self.subTest(bad_remote=bad_remote):
+                check, recorder = self.run_probe(
+                    "gitlab-admin", Result(0, bad_remote), args=("--gitlab-host", "example.invalid")
+                )
+                self.assertEqual(check.status, "denied")
+                self.assertEqual(check.reason, "gitlab-repository-target-mismatch")
+                self.assertEqual(len(recorder.calls), 1)
+
+        # Userless valid SCP remote still passes the target gate.
+        check, recorder = self.run_probe(
+            "gitlab-read",
+            Result(0, "example.invalid:group/repo.git"),
+            response({"id": 7, "state": "active", "web_url": "https://example.invalid/u"}),
+            args=("--gitlab-host", "example.invalid"),
+        )
+        self.assertEqual(check.status, "unverified")
+        self.assertEqual(len(recorder.calls), 2)
 
     def github(self, member=None, headers="x-oauth-scopes: admin:org"):
         if member is None:

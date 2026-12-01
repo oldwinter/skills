@@ -57,9 +57,10 @@ class FakeGh:
                 return Result(1, "", self.login_error)
             return Result(0, self.login)
         path = argv[1] if len(argv) > 1 else ""
-        route = self.routes.get(path.split("?", 1)[0])
-        if route is None:
+        key = path.split("?", 1)[0]
+        if key not in self.routes:
             return Result(1, "", f"gh: Not Found (HTTP 404) {path}")
+        route = self.routes[key]
         if isinstance(route, Exception):
             raise route
         return Result(0, json.dumps(route))
@@ -436,7 +437,7 @@ class WatchPrsTest(unittest.TestCase):
         code, lines = self.run_once()
         self.assertEqual(code, 0)
         self.assertEqual(lines, [])
-        self.assertEqual(json.loads((self.state / "watch-seen.json").read_text()), {})
+        self.assertEqual(json.loads((self.state / "watch-seen.json").read_text(encoding="utf-8")), {})
 
     def test_state_defaults_to_loop_state_env(self) -> None:
         self.watch()
@@ -667,6 +668,73 @@ class WatchPrsTest(unittest.TestCase):
         with mock.patch.object(watch_prs.subprocess, "run", side_effect=FileNotFoundError("gh")):
             with self.assertRaises(watch_prs.GhError):
                 watch_prs.default_runner(["api", "user"])
+
+    def test_unlinked_commit_with_spoofed_owner_git_name_is_foreign(self) -> None:
+        """Trust boundary: git author.name spoofing owner login without API author.login must fail closed."""
+        self.watch()
+        self.install(self.base_routes())
+        self.run_once()
+        spoofed = [
+            {"sha": HEAD, "author": {"login": OWNER}, "commit": {"author": {"name": OWNER}}},
+            {"sha": "badc0ffee1234", "author": None, "commit": {"author": {"name": OWNER}}},
+        ]
+        fake = self.install(self.base_routes(**{f"{PR}/commits": spoofed}))
+        code, lines = self.run_once()
+        self.assertEqual(code, 0)
+        self.assertEqual(lines, [f"FOREIGN_COMMIT acme/app#1 badc0ffee by {OWNER}"])
+        self.assertEqual(fake.paths(), [PR, f"{PR}/commits"])
+
+    def test_unexpected_api_payload_shapes_emit_watch_error(self) -> None:
+        self.watch()
+        self.install(self.base_routes(**{PR: ["not", "an", "object"]}))
+        code, lines = self.run_once()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("WATCH_ERROR acme/app#1", lines[0])
+        self.assertIn("expected JSON object", lines[0])
+
+        self.install(self.base_routes(**{f"{PR}/commits": {"message": "unexpected dict"}}))
+        code, lines = self.run_once()
+        self.assertEqual(code, 0)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("WATCH_ERROR acme/app#1", lines[0])
+        self.assertIn("expected JSON array", lines[0])
+
+    def test_malformed_commits_and_error_dicts_fail_closed(self) -> None:
+        self.watch()
+        # Non-dict or null commit entries must fail closed before polling downstream endpoints.
+        for bad_commits, expected_text in (
+            ([None, {"sha": HEAD, "author": {"login": OWNER}}], "expected commit object"),
+            (["junk", {"sha": HEAD, "author": {"login": OWNER}}], "expected commit object"),
+            (None, "expected JSON array"),
+        ):
+            with self.subTest(bad_commits=bad_commits):
+                fake = self.install(self.base_routes(**{f"{PR}/commits": bad_commits}))
+                code, lines = self.run_once()
+                self.assertEqual(code, 0)
+                self.assertEqual(len(lines), 1)
+                self.assertIn("WATCH_ERROR acme/app#1", lines[0])
+                self.assertIn(expected_text, lines[0])
+                self.assertEqual(fake.paths(), [PR, f"{PR}/commits"])
+
+        # Error dicts or null lists on check-runs/status must surface as WATCH_ERROR instead of silent [].
+        checks_url = f"repos/acme/app/commits/{HEAD}/check-runs"
+        status_url = f"repos/acme/app/commits/{HEAD}/status"
+        for route_url, payload, expected_text in (
+            (checks_url, {"message": "API rate limit exceeded"}, "API rate limit exceeded"),
+            (checks_url, {"check_runs": None}, "expected JSON array at 'check_runs'"),
+            (checks_url, {"check_runs": [None]}, "expected check_run object"),
+            (status_url, {"message": "API rate limit exceeded"}, "API rate limit exceeded"),
+            (status_url, {"statuses": None}, "expected JSON array at 'statuses'"),
+            (status_url, {"statuses": ["bad"]}, "expected status object"),
+        ):
+            with self.subTest(route_url=route_url, payload=payload):
+                self.install(self.base_routes(**{route_url: payload}))
+                code, lines = self.run_once()
+                self.assertEqual(code, 0)
+                self.assertEqual(len(lines), 1)
+                self.assertIn("WATCH_ERROR acme/app#1", lines[0])
+                self.assertIn(expected_text, lines[0])
 
 
 if __name__ == "__main__":

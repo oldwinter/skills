@@ -240,6 +240,7 @@ def check(repo: Path) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    skill_repo.reconfigure_stdio()
     args = sys.argv[1:] if argv is None else argv
     repo = Path(args[0]).resolve() if args else Path(__file__).resolve().parents[1]
     failures = check(repo)

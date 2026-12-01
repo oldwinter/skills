@@ -99,6 +99,13 @@ class PidAliveAndLockTest(unittest.TestCase):
                 self.assertEqual(lock_path.read_text(encoding="utf-8").strip(), str(os.getpid()))
             self.assertFalse(lock_path.exists())
 
+            # Corrupt non-UTF-8 lock bytes older than grace window recover cleanly without UnicodeDecodeError
+            lock_path.write_bytes(b"\xff\xfe\x80invalid")
+            os.utime(lock_path, (1_500_000_000, 1_500_000_000))
+            with autoresearch.Lock(lock_path):
+                self.assertEqual(lock_path.read_text(encoding="utf-8").strip(), str(os.getpid()))
+            self.assertFalse(lock_path.exists())
+
 
 class NormPathTest(unittest.TestCase):
     def test_norm_path_collapses_traversal_and_blocks_escape(self) -> None:
@@ -585,7 +592,15 @@ class ControllerTest(unittest.TestCase):
     def test_detached_trial_wait_and_edge_cases(self) -> None:
         self.init()
         self.write("6\n")
-        self.assertIn("background", self.ar_subprocess("trial", "--description", "detached", "--detach"))
+        self.assertIn(
+            "background",
+            self.ar_subprocess(
+                "trial",
+                "--description=-40% score",
+                "--hypothesis=-4 lower",
+                "--detach",
+            ),
+        )
         out = self.ar_subprocess("wait", "--timeout", "60")
         self.assertIn("#1 KEEP", out)
 
@@ -706,6 +721,77 @@ class ParseMetricsTest(unittest.TestCase):
             with self.assertRaises(autoresearch.ARError) as ctx:
                 session.read()
             self.assertIn("is not valid JSON", str(ctx.exception))
+
+            for raw_line in ("null", "[]", "42", '"text"'):
+                with self.subTest(raw_line=raw_line):
+                    session.log.write_text('{"type": "config"}\n' + raw_line + "\n", encoding="utf-8")
+                    with self.assertRaises(autoresearch.ARError) as ctx:
+                        session.read()
+                    self.assertIn("must be a JSON object", str(ctx.exception))
+
+    def test_from_iso_handles_z_suffix_and_naive_timestamps(self) -> None:
+        from autoresearch_lib.common import from_iso, utcnow
+
+        zulu = from_iso("2026-01-01T12:00:00Z")
+        naive = from_iso("2026-01-01T12:00:00")
+        self.assertEqual(zulu, naive)
+        self.assertIsNotNone(zulu.tzinfo)
+        # Comparing against utcnow() must never raise TypeError
+        self.assertIsInstance(utcnow() >= naive, bool)
+
+    def test_missing_git_raises_ar_error_not_raw_traceback(self) -> None:
+        from unittest.mock import patch
+        from autoresearch_lib import git_ops
+
+        with patch.object(git_ops.subprocess, "run", side_effect=FileNotFoundError("git")):
+            with self.assertRaises(autoresearch.ARError) as ctx:
+                git_ops.find_repo(None)
+            self.assertIn("git is unavailable", str(ctx.exception))
+
+    def test_relay_template_substitution_is_single_pass(self) -> None:
+        from autoresearch_lib import relay
+
+        prompt_file = Path("my-{prompt}-repo/.autoresearch/relay/worker-001.prompt.md")
+        rendered, use_stdin = relay._render_agent_cmd(
+            "agent --file {prompt_file}", prompt_file, "SECRET_PROMPT_BODY"
+        )
+        self.assertFalse(use_stdin)
+        self.assertIn("my-{prompt}-repo", rendered)
+        self.assertNotIn("SECRET_PROMPT_BODY", rendered)
+        with self.assertRaises(autoresearch.ARError):
+            relay._render_agent_cmd("agent -p {prompt}", prompt_file, "line1\nline2", platform_name="nt")
+
+    def test_render_html_escapes_direction_commit_and_status(self) -> None:
+        from autoresearch_lib import report, state as state_mod
+
+        st = state_mod.replay(
+            [
+                {
+                    "type": "config",
+                    "goal": "g",
+                    "branch": "b",
+                    "measure": "m",
+                    "metric": {"name": "score", "direction": '<img src=x onerror=alert("dir")>'},
+                },
+                {"type": "baseline", "commit": "0000000", "metric": 10.0},
+                {
+                    "type": "trial",
+                    "run": 1,
+                    "status": '" onclick="x',
+                    "metric": 9.0,
+                    "best_before": 10.0,
+                    "commit": "<svg>ab",
+                    "description": "desc",
+                },
+            ]
+        )
+        rendered = report.render_html(st, "ideas")
+        self.assertNotIn('<img src=x onerror=alert("dir")>', rendered)
+        self.assertIn("&lt;img src=x onerror=alert(&quot;dir&quot;)&gt;", rendered)
+        self.assertNotIn("<code><svg>ab</code>", rendered)
+        self.assertIn("<code>&lt;svg&gt;ab</code>", rendered)
+        self.assertNotIn('class="" onclick="x"', rendered)
+        self.assertIn("&quot; onclick=&quot;x", rendered)
 
 
 if __name__ == "__main__":
