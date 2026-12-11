@@ -1,0 +1,7 @@
+interface:
+  display_name: "Draft"
+  short_description: "Checkpoint work as a draft PR or MR and reconcile related issues"
+  default_prompt: "Use $draft to commit, push, open or update a draft PR/MR, and link or create directly related issues for this explicitly authorized change."
+
+policy:
+  allow_implicit_invocation: false

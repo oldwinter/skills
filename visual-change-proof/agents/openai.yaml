@@ -1,0 +1,7 @@
+interface:
+  display_name: "Visual Change Proof"
+  short_description: "Capture before/after screenshots and videos for UI changes"
+  default_prompt: "Use $visual-change-proof to capture matched before-and-after screenshots and side-by-side comparison videos across affected viewports."
+
+policy:
+  allow_implicit_invocation: true

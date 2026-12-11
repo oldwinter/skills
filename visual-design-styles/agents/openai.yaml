@@ -1,0 +1,7 @@
+interface:
+  display_name: "Visual Design Styles"
+  short_description: "Apply 11 non-AI visual design systems across UI, video, and decks"
+  default_prompt: "Use $visual-design-styles to pick a non-AI visual design system from the 11-style library and apply its exact tokens, motifs, and medium playbook."
+
+policy:
+  allow_implicit_invocation: true

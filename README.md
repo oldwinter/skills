@@ -59,7 +59,13 @@ python3 .claude/skills/loop-kit/scripts/loopkit.py doctor
 - **agent-harness-repair** — 诊断并修复本机 coding-agent CLI/harness 安装：自更新、npm/pnpm 鉴权、hook、PATH、MCP、配置解析。
 - **skills-doctor** — 诊断 skill 执行所需的工具、身份、权限与运行时依赖；默认离线扫描，支持明确授权的只读探测，方便把工作流交给同事。
 - **change-evidence** — 给 UI/UX 和前端改动录屏取证，覆盖复现、改后行为和验收。
+- **visual-change-proof** — 对 UI/UX、Web 与桌面/移动端视觉改动做改前/改后多视口真实渲染取证，输出并排对比图与 H.264 MP4 录屏；附 `scripts/compose-comparison.sh`。
+- **visual-design-styles** — 11 套去 AI 味的精选视觉设计体系（Porcelain Editorial、Raycast、Linear、Terminal Grid TUI、Notion、Swiss Bold、Blueprint、Health Report、Lab Notes、Stepflow、Calm Green），含精确色板、字体、签名元素与前端/视频/PPT 落地手册。
 - **ci-speed** — 审计 CI 的 queue/setup/work 三段耗时，再按数据削掉最大的一段：runner 与 job 图、更快的 lint/typecheck、测试分片、cache 预热、只跑受影响范围；附 `scripts/ci_audit.py`。
+- **disk-cleanup** — 巡检 Linux 系统盘空间分布、按证据分级候选项并执行显式授权范围内的安全清理或 NAS 归档；附只读扫描脚本 `scripts/scan.py`。
+- **nas-archive** — 将选定本地数据归档至 NAS 或挂载归档盘，先做完整性与恢复验证，再由独立授权决定是否清理源数据。
+- **worktree-cleanup** — 审计并清理未使用的 Git / Orca worktree，保护活跃进程、本地数据与提交历史，遵循异步删除验收门禁。
+- **orca-repo-consolidate** — 跨多机与 Orca 环境盘点并整理 GitLab/GitHub 仓库：统一根路径、扁平布局、symlink 回指、重复副本标记 `.stale`、按机归一化 remote 并修复失效的 Orca setup。
 - **longform-fiction** — 长篇小说规划、起草与扩写：故事圣经、章节合同、并行写手、连续性合并、字数验收门。
 - **tdd-pstack** — pstack 的 bug 修复 TDD：先写失败的回归测试再修（pstack-claude `tdd` 的改名 fork；与上游 `tdd` 二选一安装）。
 - **teach-pstack** — pstack 的 teach：借 `how`、`why` 与 `unslop` 把代码讲明白（pstack-claude `teach` 的改名 fork；与上游 `teach` 二选一安装）。
@@ -72,6 +78,7 @@ python3 .claude/skills/loop-kit/scripts/loopkit.py doctor
 ### 手动引用（只在显式 `/name` 或 `$name` 时触发）
 
 - **done** — 收尾一次改动：验证、提交、开并合并 PR/MR、对齐 issue。
+- **draft** — 将当前改动提交、rebase 到默认分支并推送为草稿 PR/MR，做轻量校验并关联或创建跟踪 issue，不等待远端 CI 也不合并。
 - **oldwinter-mode** — oldwinter 的 agent 工作风格：极简中文指令、端到端执行、外科手术式改动、证据驱动验证与真源纪律。
 - **deck-style-gallery** — 把一套中英双语 PPT 做成 HTML→PNG：先出第 1 页约 10 种风格让你挑，再把选中的风格做满全部页并打包 PPTX。用 Opus 5.5 效果最好，在 Codex 里用时记得切模型。
 - **add-just-doctor** — 给仓库加 `just doctor`，检查本地 env 文件和它依赖的服务。
@@ -83,8 +90,8 @@ python3 .claude/skills/loop-kit/scripts/loopkit.py doctor
 
 ## Statistics
 
-- **Skill directories**: 21
-- **Unique names**: 21
+- **Skill directories**: 28
+- **Unique names**: 28
 
 ## 校验
 

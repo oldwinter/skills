@@ -1,0 +1,7 @@
+interface:
+  display_name: "Disk cleanup"
+  short_description: "Inspect disk usage and plan evidence-based cleanup"
+  default_prompt: "Use $disk-cleanup to scan the system disk, classify cleanup candidates, and propose safe cleanup or NAS archiving."
+
+policy:
+  allow_implicit_invocation: true
