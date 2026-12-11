@@ -1,0 +1,7 @@
+interface:
+  display_name: "Worktree cleanup"
+  short_description: "Clean unused worktrees without losing local work"
+  default_prompt: "Use $worktree-cleanup to audit unused Git and Orca worktrees, preserve unique work, and clean the authorized safe set."
+
+policy:
+  allow_implicit_invocation: true

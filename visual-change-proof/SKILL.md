@@ -1,0 +1,93 @@
+---
+name: visual-change-proof
+description: "Mandatory visual verification and before/after screenshot + screen-recording proof for any change touching UI, UX, Web, desktop/mobile clients, design, styling, layout, responsive behavior, animations, or visual bug fixes (修改 UI、UX、Web、客户端、设计或任何视觉与交互改动时必须触发). Captures real rendered baseline (before) and changed (after) states across affected desktop and mobile viewports, checks layout overflow and console health, and delivers side-by-side comparison screenshots and MP4 recordings."
+---
+
+# Visual Change Proof
+
+Verify every visual, UI, UX, Web, desktop/mobile client, or design change in a real rendered surface—never rely on code reading, typecheck, or jsdom unit tests alone—and deliver matched **Before vs After** screenshots and screen recordings.
+
+## Scope
+
+Trigger whenever a task changes or fixes:
+- Web UI, pages, components, styles, themes, typography, spacing, icons, dialogs, tooltips, or animations
+- Desktop or mobile client UI (Electron, Tauri, native windows, webviews)
+- UX flows, interaction states (hover, focus, disabled, loading, empty, error, offline), or responsive layouts
+
+Skip pure backend, CLI, infrastructure, docs-only, or non-visual refactoring tasks.
+
+## Workflow
+
+Follow these five steps in order. Do not declare the task complete until every check in Step 5 passes.
+
+### 1. Define the Visual Acceptance Matrix (before editing)
+
+Write down the concrete visual checklist before changing code:
+- **Changed surfaces & states**: every affected view, dialog, tab, hover/focus/click transition, loading/empty/error/offline/404 state.
+- **Target viewports**:
+  - Web: Desktop (`1280×800` or `1440×900`) **and** Mobile (`375×812`) whenever layout or responsive classes are involved.
+  - Desktop / Mobile client: primary window size plus narrow/compact window size if resizable.
+- **Observable signals**: exact layout bounds (`scrollWidth === clientWidth`), zero console/page errors, and visible state transitions.
+
+### 2. Capture the Baseline (`before`)
+
+Capture the unmodified baseline through a repeatable, deterministic walkthrough using the same test data/fixtures you will reuse after editing:
+- Prefer capturing `before` **before** editing code. If code is already edited (and working tree is clean/committed), capture `before` from the target base commit (e.g., temporary detached checkout or isolated worktree), then immediately restore the working branch (`trap 'git checkout <branch>' EXIT`).
+- Record video (`desktop` + `mobile` when applicable) and save matched screenshots for each key state in a directory **outside** the Git working tree (e.g., conversation artifact/scratch directory or `/tmp/<task>-evidence/`).
+- Realistic interaction checks during recording:
+  - Move the pointer away after clicking buttons/tabs (`page.mouse.move(...)`) to catch sticky `:focus` / `focus-within` tooltips.
+  - Scroll the actual scrolling container (`locator.scrollIntoViewIfNeeded()`), not only `window.scrollBy`.
+  - Capture `console` errors, `pageerror`, and horizontal overflow (`document.documentElement.scrollWidth <= document.documentElement.clientWidth`).
+- Mask or exclude secrets, real credentials, personal tokens, and unrelated windows.
+
+### 3. Implement and Capture the Changed Surface (`after`)
+
+- Implement the fix or feature.
+- Re-run the **exact same** walkthrough script, fixture data, viewports, and interaction steps on the changed build to produce matched `after` recordings and screenshots.
+- Visually inspect every rendered screenshot directly (using your image-reading tool). Fix any alignment, truncation, overlap, contrast, z-index, or responsive glitches discovered in the real render before proceeding.
+
+### 4. Compose Side-by-Side Comparison Media
+
+Use the bundled helper [`scripts/compose-comparison.sh`](./scripts/compose-comparison.sh) (requires `ffmpeg` / `ffprobe`) to produce universally playable H.264 `.mp4` videos and side-by-side **BEFORE | AFTER** comparisons:
+
+```bash
+# Side-by-side comparison video (also converts raw videos to H.264 MP4)
+scripts/compose-comparison.sh video \
+  <before.webm> <after.webm> <out-dir>/comparison-desktop.mp4 \
+  960 "BEFORE (base)" "AFTER (fix)"
+
+# Side-by-side comparison screenshot panel
+scripts/compose-comparison.sh image \
+  <before.png> <after.png> <out-dir>/panel-01.png \
+  960 "BEFORE (base)" "AFTER (fix)"
+
+# Verify every video decodes cleanly and report dimensions/duration
+scripts/compose-comparison.sh verify <out-dir>/*.mp4
+```
+
+Keep raw `before-*.mp4` and `after-*.mp4` alongside `comparison-*.mp4` so reviewers can inspect full-resolution frames as well as synchronized side-by-side motion.
+
+### 5. Verify and Deliver Evidence
+
+Before finishing, confirm every item:
+- [ ] All affected viewports (Desktop + Mobile when responsive) were captured and visually inspected.
+- [ ] Every `.mp4` exists, is non-empty, and passes `compose-comparison.sh verify` (`ffmpeg -v error -i <file> -f null -`).
+- [ ] No new console errors, page errors, React key warnings, or horizontal overflow regressions remain.
+- [ ] Repository working tree stays clean of scratch scripts, screenshots, and video artifacts.
+- [ ] Final handoff lists:
+  1. Each visual/UX difference (Before vs After) and why it matters.
+  2. Clickable paths to the side-by-side comparison video(s), raw before/after videos, and comparison screenshot panels (or a structured visual report artifact).
+  3. Exact automated checks run (typecheck, lint, unit tests, build) and their results.
+  4. When creating or updating a PR, summarize the visual verification findings and viewport metrics in the PR description.
+
+## Capture Tool Selection
+
+| Surface | Preferred Capture Method |
+| --- | --- |
+| Web app (Vite / Next / SPA) | Playwright Chromium (`context({ recordVideo })` + `page.screenshot`) or `agent-browser` against local dev server + deterministic mock/seed data |
+| Electron / Desktop app | Playwright CDP / Electron (`electron` skill) or `orca computer` (`orca-computer-use` skill) + `ffmpeg` screen recording |
+| Repository with verification harness | Reuse the project's verification driver/harness when available, keeping the same entry point for before and after |
+
+## Blocker Rule
+
+If a browser binary, display server, recorder, or runnable app surface is genuinely unavailable, report the exact blocker and keep visual verification explicitly marked incomplete—never claim visual verification passed from unit tests or dry runs.

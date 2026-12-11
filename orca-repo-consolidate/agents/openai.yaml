@@ -1,0 +1,7 @@
+interface:
+  display_name: "Orca Repo Consolidate"
+  short_description: "Inventory and consolidate Git repos across Orca machines"
+  default_prompt: "Use $orca-repo-consolidate to inventory, deduplicate, and consolidate GitLab/GitHub repositories across Orca-managed machines and repair dead project setups."
+
+policy:
+  allow_implicit_invocation: true

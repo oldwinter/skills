@@ -1,0 +1,7 @@
+interface:
+  display_name: "NAS archive"
+  short_description: "Archive local data with verification before disposal"
+  default_prompt: "Use $nas-archive to copy selected data to NAS, verify recovery, and keep source deletion separately authorized."
+
+policy:
+  allow_implicit_invocation: true
