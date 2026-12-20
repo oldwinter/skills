@@ -1,0 +1,7 @@
+interface:
+  display_name: "Windows Junk Sweep"
+  short_description: "Scan, tier, gate, and safely delete Windows disk junk"
+  default_prompt: "Use $windows-junk-sweep to partition a Windows volume, tier cleanup candidates, gate the delete manifest, and execute authorized reparse-safe cleanup."
+
+policy:
+  allow_implicit_invocation: true

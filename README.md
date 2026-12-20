@@ -70,10 +70,13 @@ python3 .claude/skills/loop-kit/scripts/loopkit.py doctor
 - **tdd-pstack** — pstack 的 bug 修复 TDD：先写失败的回归测试再修（pstack-claude `tdd` 的改名 fork；与上游 `tdd` 二选一安装）。
 - **teach-pstack** — pstack 的 teach：借 `how`、`why` 与 `unslop` 把代码讲明白（pstack-claude `teach` 的改名 fork；与上游 `teach` 二选一安装）。
 - **windows-leftover-cleanup** — 清理已卸载软件或已消失磁盘留下的 Windows 残留：卸载项、Steam 库配置、防火墙规则、服务注册、文件关联、路径缓存和空目录。
+- **windows-storage-audit** — 从卷根扫描 Windows 磁盘并解释物理占用与清理可行性，在显式授权下执行限定范围清理并输出前后取证；附只读扫描脚本 `scripts/scan_storage.py` 与系统采集脚本 `scripts/collect_system_storage.ps1`。
+- **windows-junk-sweep** — Windows 全盘垃圾大扫除：并行分区扫描、四档风险分级、机械清单门禁与不跟随 junction/reparse point 的安全删除及逐项回执；附 `scripts/safe_delete.py`。
 - **canvas-atlas** — 把代码仓库、笔记或研究材料整理成可逐层阅读的 Obsidian Canvas 知识地图。
 - **to-note** — 把内容存成 Obsidian 库里的 Markdown 笔记。
 - **vault-moc** — 在已有 Obsidian 库中生成或刷新 MOC 索引笔记，用真实 wikilink/backlink 取证。
 - **orch-claude-pi-codex** — Claude 做架构设计与总指挥，多个 pi worker 并行实现，codex 独立 review，Claude 收口汇总；适用于多文件改动、需要独立审查的并行实现。
+- **swarm-cast** — 按 harness 能力与模型家族为多角色任务选角并通过 Orca 编排执行，保证单一产物单一写手与跨家族独立评审。
 
 ### 手动引用（只在显式 `/name` 或 `$name` 时触发）
 
@@ -90,8 +93,8 @@ python3 .claude/skills/loop-kit/scripts/loopkit.py doctor
 
 ## Statistics
 
-- **Skill directories**: 28
-- **Unique names**: 28
+- **Skill directories**: 31
+- **Unique names**: 31
 
 ## 校验
 

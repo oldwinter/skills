@@ -1,0 +1,7 @@
+interface:
+  display_name: "Swarm Cast"
+  short_description: "Cast roles across agent harnesses and run them via Orca"
+  default_prompt: "Use $swarm-cast to read the live harness bench, cast each role to the right agent family, and dispatch workers through Orca."
+
+policy:
+  allow_implicit_invocation: true
