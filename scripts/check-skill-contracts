@@ -40,8 +40,9 @@ SECRET_PATTERN_RE = re.compile(
     r"|\bglpat-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"
     r"|\bA(?:KIA|SIA)[0-9A-Z]{16}\b"
     r"|\bxox[baprs]-[0-9A-Za-z-]{10,}(?![A-Za-z0-9_-])"
-    r"|\bsk-ant-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"
-    r"|\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"
+    r"|(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"
+    r"|(?<![A-Za-z0-9_-])sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"
+    r"|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9]{32,}(?![A-Za-z0-9_-])"
     r"|\bAIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"
     r"|\bnpm_[A-Za-z0-9]{36}\b"
     r"|\bpypi-AgEI[A-Za-z0-9_-]{20,}(?![A-Za-z0-9_-])"
@@ -59,10 +60,12 @@ PRIVATE_NETWORK_RE = re.compile(
     rf"|10\.{_IPV4_OCTET}\.{_IPV4_OCTET}\.{_IPV4_OCTET})(?![0-9A-Za-z._-])"
 )
 
-# AGENTS.md: only oldwinter-mode may reference the owner's private control-plane repos.
+# AGENTS.md: published skills outside oldwinter-mode must not reference the owner's
+# private control-plane repos (root maintenance docs such as AGENTS.md are exempt).
+# Boundaries exclude hyphens/underscores so compound identifiers (e.g. my-general-tasks) stay allowed.
 PRIVATE_CONTROL_PLANE_ALLOWLIST = frozenset({"oldwinter-mode"})
 PRIVATE_REPO_REF_RE = re.compile(
-    r"\b(?:oldwinter/(?:general-tasks|dotfiles)|general-tasks)\b",
+    r"(?<![A-Za-z0-9_-])(?:oldwinter/(?:general-tasks|dotfiles)|general-tasks)(?![A-Za-z0-9_-])",
     re.IGNORECASE,
 )
 
@@ -195,6 +198,10 @@ def check_script_tests(skill_dir: Path, rel_dir: str) -> list[str]:
     return []
 
 
+def _reject_json_constant(token: str) -> None:
+    raise ValueError(f"non-standard JSON constant {token!r}")
+
+
 def _owning_skill_for(path: Path, resolved_skills: list[tuple[Path, Path]]) -> Path | None:
     resolved = path.resolve()
     for skill_dir, resolved_skill in resolved_skills:
@@ -260,9 +267,11 @@ def check(repo: Path) -> list[str]:
                 failures.append(f"unreadable JSON file ({read_err}): {rel_posix}")
                 continue
             try:
-                json.loads(content)
+                json.loads(content, parse_constant=_reject_json_constant)
             except json.JSONDecodeError as exc:
                 failures.append(f"invalid JSON ({exc.msg} at line {exc.lineno}): {rel_posix}")
+            except ValueError as exc:
+                failures.append(f"invalid JSON ({exc}): {rel_posix}")
         else:
             if suffix == ".sh":
                 try:
@@ -270,8 +279,8 @@ def check(repo: Path) -> list[str]:
                 except OSError as exc:
                     failures.append(f"unreadable shell script ({exc}): {rel_posix}")
                     continue
-                if b"\r\n" in raw:
-                    failures.append(f"CRLF line endings in shell script (use LF): {rel_posix}")
+                if b"\r" in raw:
+                    failures.append(f"CR/CRLF line endings in shell script (use LF): {rel_posix}")
             content = skill_repo.read_utf8_optional(path)
             if content is None:
                 continue
@@ -286,7 +295,9 @@ def check(repo: Path) -> list[str]:
             and owner.name not in PRIVATE_CONTROL_PLANE_ALLOWLIST
             and PRIVATE_REPO_REF_RE.search(content)
         ):
-            failures.append(f"private control-plane repo reference outside oldwinter-mode: {rel_posix}")
+            failures.append(
+                f"private control-plane repo reference in published skill outside oldwinter-mode: {rel_posix}"
+            )
 
     return sorted(failures)
 

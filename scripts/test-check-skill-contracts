@@ -456,6 +456,8 @@ def main() -> int:
         aws_temp_key = "ASIA" + "9" * 16
         anthropic_key = "sk-" + "ant-" + "api03-" + "x" * 20
         openai_proj_key = "sk-" + "proj-" + "y" * 24
+        openai_legacy_key = "sk-" + "x" * 40
+        openai_legacy_t3_key = "sk-" + "A" * 20 + "T3BlbkFJ" + "B" * 20
         gemini_key = "AI" + "za" + "Z" * 34 + "-"
         npm_tok = "npm_" + "N" * 36
         pypi_tok = "pypi-" + "AgEI" + "p" * 24
@@ -471,6 +473,8 @@ def main() -> int:
             ("AWS temporary access key ID", f"\nkey = {aws_temp_key}\n"),
             ("Anthropic API key", f"\nkey = {anthropic_key}\n"),
             ("OpenAI project API key", f"\nkey = {openai_proj_key}\n"),
+            ("Legacy OpenAI sk- API key (40 chars)", f"\nkey = {openai_legacy_key}\n"),
+            ("Legacy OpenAI T3BlbkFJ API key", f"\nkey = {openai_legacy_t3_key}\n"),
             ("Google API key ending in dash", f"\nkey = {gemini_key}\n"),
             ("npm token", f"\nkey = {npm_tok}\n"),
             ("PyPI token", f"\nkey = {pypi_tok}\n"),
@@ -482,8 +486,19 @@ def main() -> int:
             p.write_text(p.read_text(encoding="utf-8") + snippet, encoding="utf-8")
             expect_fail(label, "potential secret or private key", "demo")
 
+        # Short or hyphen-prefixed non-secret sk- tokens stay allowed
+        reset()
+        p = write_skill("demo", "demo", '"Allowed sk- placeholders."')
+        p.write_text(
+            p.read_text(encoding="utf-8")
+            + "\nPlaceholders: sk-test, sk-your-api-key, sk-1234567890, "
+            + "disk-" + "a" * 40 + ", task-" + "proj-" + "b" * 24 + ".\n",
+            encoding="utf-8",
+        )
+        expect_pass("short and hyphen-prefixed sk- placeholders stay allowed")
+
         # Private Tailscale hostnames and numeric RFC 1918 / Tailscale CGNAT IPs are rejected,
-        # while masked prose, version numbers, Windows builds, and RFC 5737 doc IPs pass.
+        # while masked prose, version numbers, Windows builds, public boundaries, and RFC 5737 doc IPs pass.
         for label, snippet in (
             ("Tailscale MagicDNS hostname", "\nHost is box.tail1a2b." + "ts.net.\n"),
             ("RFC 1918 192.168 IP", "\nLAN is http://192." + "168.1.42:8080/health\n"),
@@ -501,25 +516,42 @@ def main() -> int:
         p.write_text(
             p.read_text(encoding="utf-8")
             + "\nDoc IPs: 192.0.2.1, 198.51.100.2, 203.0.113.3.\n"
+            + "Public boundaries: 172.15.0.1, 172.32.0.1, 100.63.0.1, 100.128.0.1.\n"
             + "Masked ranges: 10.x.x.x, 172.16.x.x.\n"
             + "Versions: v10.1.2.3 and Windows build 10.0.19041.1.\n",
             encoding="utf-8",
         )
-        expect_pass("doc IPs, masked ranges, and version strings stay allowed")
+        expect_pass("doc IPs, public boundaries, masked ranges, and version strings stay allowed")
 
-        # Private control-plane repo references are forbidden outside oldwinter-mode
+        # Private control-plane repo references are forbidden in published skills outside oldwinter-mode,
+        # while hyphen/underscore compound words, oldwinter-mode, and root maintenance docs stay allowed.
         for label, snippet in (
             ("general-tasks mention", "\nSee private " + "general" + "-tasks repo.\n"),
+            ("oldwinter/general-tasks mention", "\nSee " + "oldwinter" + "/general-tasks.\n"),
             ("oldwinter/dotfiles mention", "\nSync from " + "oldwinter" + "/dotfiles.\n"),
         ):
             reset()
             p = write_skill("demo", "demo", '"Public skill."')
             p.write_text(p.read_text(encoding="utf-8") + snippet, encoding="utf-8")
-            expect_fail(label, "private control-plane repo reference outside oldwinter-mode", "demo")
+            expect_fail(
+                label,
+                "private control-plane repo reference in published skill outside oldwinter-mode",
+                "demo",
+            )
 
         reset()
-        p = write_skill("demo", "demo", '"Generic dotfiles topic."')
-        p.write_text(p.read_text(encoding="utf-8") + "\nManage shell dotfiles safely.\n", encoding="utf-8")
+        (scratch / "AGENTS.md").write_text(
+            "# Root maintenance doc\nPrivate repos: "
+            + "oldwinter" + "/general-tasks and " + "oldwinter" + "/dotfiles.\n",
+            encoding="utf-8",
+        )
+        p = write_skill("demo", "demo", '"Generic compound words."')
+        p.write_text(
+            p.read_text(encoding="utf-8")
+            + "\nManage shell dotfiles, my-general-tasks, general-tasks-guide, "
+            + "team_general-tasks, and oldwinter/dotfiles-template safely.\n",
+            encoding="utf-8",
+        )
         p_ow = write_skill("oldwinter-mode", "oldwinter-mode", '"Personal persona."', extra="disable-model-invocation: true")
         p_ow.write_text(
             p_ow.read_text(encoding="utf-8") + "\nSee " + "general" + "-tasks for control plane.\n",
@@ -531,25 +563,41 @@ def main() -> int:
             '  default_prompt: "Use $oldwinter-mode"\npolicy:\n  allow_implicit_invocation: false\n',
             encoding="utf-8",
         )
-        expect_pass("generic dotfiles and oldwinter-mode control-plane exception stay allowed")
+        expect_pass("compound words, oldwinter-mode exception, and root AGENTS.md stay allowed")
 
-        # Published JSON files must be valid UTF-8 JSON; published .sh scripts must use LF
+        # Published JSON files must be strict RFC 8259 UTF-8 JSON; published .sh scripts must use LF only
         reset()
         write_skill("demo", "demo", '"JSON and shell checks."')
         (scratch / "demo" / "references").mkdir()
-        (scratch / "demo" / "references" / "sample.json").write_text('{"ok": true}\n', encoding="utf-8")
+        sample_json = scratch / "demo" / "references" / "sample.json"
+        sample_json.write_text('{"ok": true}\n', encoding="utf-8")
         (scratch / "demo" / "scripts").mkdir()
-        (scratch / "demo" / "scripts" / "run.sh").write_bytes(b"#!/usr/bin/env bash\necho ok\n")
+        run_sh = scratch / "demo" / "scripts" / "run.sh"
+        run_sh.write_bytes(b"#!/usr/bin/env bash\necho ok\n")
         (scratch / "demo" / "tests").mkdir()
         (scratch / "demo" / "tests" / "test_run.py").write_text("# ok\n", encoding="utf-8")
         expect_pass("valid JSON and LF shell script")
 
-        (scratch / "demo" / "references" / "sample.json").write_text('{"broken": }\n', encoding="utf-8")
+        sample_json.write_text('{"broken": }\n', encoding="utf-8")
         expect_fail("malformed published JSON", "invalid JSON", "sample.json")
-        (scratch / "demo" / "references" / "sample.json").write_text('{"ok": true}\n', encoding="utf-8")
 
-        (scratch / "demo" / "scripts" / "run.sh").write_bytes(b"#!/usr/bin/env bash\r\necho crlf\r\n")
-        expect_fail("CRLF in shell script", "CRLF line endings in shell script", "run.sh")
+        for label, body in (
+            ("JSON NaN constant", '{"x": NaN}\n'),
+            ("JSON Infinity constant", '{"x": Infinity}\n'),
+            ("JSON -Infinity constant", '{"x": -Infinity}\n'),
+        ):
+            sample_json.write_text(body, encoding="utf-8")
+            expect_fail(label, "non-standard JSON constant", "sample.json")
+
+        sample_json.write_bytes(b"\xff\xfe{}")
+        expect_fail("non-UTF-8 published JSON", "unreadable JSON file", "sample.json")
+        sample_json.write_text('{"ok": true}\n', encoding="utf-8")
+
+        run_sh.write_bytes(b"#!/usr/bin/env bash\r\necho crlf\r\n")
+        expect_fail("CRLF in shell script", "CR/CRLF line endings in shell script", "run.sh")
+
+        run_sh.write_bytes(b"#!/bin/sh\recho bad\r")
+        expect_fail("bare CR in shell script", "CR/CRLF line endings in shell script", "run.sh")
 
         # agents/openai.yaml validation
         def write_yaml(body: str) -> None:
