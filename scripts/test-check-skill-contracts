@@ -420,11 +420,12 @@ def main() -> int:
         write_skill("nested/demo", "demo", '"second"')
         expect_fail("duplicate skill name across dirs", "duplicate skill name", "demo")
 
-        # Personal paths (macOS, Linux, Windows uppercase & lowercase, WSL UNC escaped/uppercase)
+        # Personal paths (macOS, Linux, Windows uppercase & lowercase, WSL mount & UNC escaped/uppercase)
         user = "fixtureuser"
         for label, snippet in (
             ("macOS home path", f"\nNotes live in /Users/{user}/Documents.\n"),
             ("Linux home path", f"\nHome is /home/{user}/work.\n"),
+            ("WSL mount Windows lowercase home path", f"\nMount is /mnt/c/users/{user}/work.\n"),
             ("Windows home path", f"\nTemp is C:\\Users\\{user}\\AppData.\n"),
             ("Windows lowercase home path", f"\nTemp is c:\\users\\{user}\\appdata.\n"),
             ("WSL UNC home path", f"\nWSL is \\\\wsl$\\Ubuntu\\home\\{user}\\work.\n"),
@@ -452,6 +453,12 @@ def main() -> int:
         gl_tok_dash = "glpat-" + "a" * 19 + "-"
         slack_tok_dash = "xoxb-" + "1" * 9 + "-"
         aws_key = "AKIA" + "0" * 16
+        aws_temp_key = "ASIA" + "9" * 16
+        anthropic_key = "sk-" + "ant-" + "api03-" + "x" * 20
+        openai_proj_key = "sk-" + "proj-" + "y" * 24
+        gemini_key = "AI" + "za" + "Z" * 34 + "-"
+        npm_tok = "npm_" + "N" * 36
+        pypi_tok = "pypi-" + "AgEI" + "p" * 24
         pem_block = "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nfake\n-----END " + "OPENSSH PRIVATE KEY-----"
         enc_pem_block = "-----BEGIN " + "ENCRYPTED PRIVATE KEY-----\nfake\n-----END " + "ENCRYPTED PRIVATE KEY-----"
         for label, snippet in (
@@ -461,6 +468,12 @@ def main() -> int:
             ("Quoted GitLab PAT ending in dash", f'\ntoken = "{gl_tok_dash}"\n'),
             ("Slack token ending in dash", f"\ntoken = {slack_tok_dash}\n"),
             ("AWS access key ID", f"\nkey = {aws_key}\n"),
+            ("AWS temporary access key ID", f"\nkey = {aws_temp_key}\n"),
+            ("Anthropic API key", f"\nkey = {anthropic_key}\n"),
+            ("OpenAI project API key", f"\nkey = {openai_proj_key}\n"),
+            ("Google API key ending in dash", f"\nkey = {gemini_key}\n"),
+            ("npm token", f"\nkey = {npm_tok}\n"),
+            ("PyPI token", f"\nkey = {pypi_tok}\n"),
             ("PEM private key header", f"\n{pem_block}\n"),
             ("Encrypted PEM private key header", f"\n{enc_pem_block}\n"),
         ):
@@ -468,6 +481,75 @@ def main() -> int:
             p = write_skill("demo", "demo", '"No secrets."')
             p.write_text(p.read_text(encoding="utf-8") + snippet, encoding="utf-8")
             expect_fail(label, "potential secret or private key", "demo")
+
+        # Private Tailscale hostnames and numeric RFC 1918 / Tailscale CGNAT IPs are rejected,
+        # while masked prose, version numbers, Windows builds, and RFC 5737 doc IPs pass.
+        for label, snippet in (
+            ("Tailscale MagicDNS hostname", "\nHost is box.tail1a2b." + "ts.net.\n"),
+            ("RFC 1918 192.168 IP", "\nLAN is http://192." + "168.1.42:8080/health\n"),
+            ("RFC 1918 10.x IP", "\nHost is 10." + "0.0.5\n"),
+            ("RFC 1918 172.16 IP", "\nHost is 172." + "16.8.1\n"),
+            ("Tailscale CGNAT 100.64 IP", "\nTailnet is 100." + "64.12.3\n"),
+        ):
+            reset()
+            p = write_skill("demo", "demo", '"No private network endpoints."')
+            p.write_text(p.read_text(encoding="utf-8") + snippet, encoding="utf-8")
+            expect_fail(label, "private hostname or LAN/tailnet IP", "demo")
+
+        reset()
+        p = write_skill("demo", "demo", '"Public network examples."')
+        p.write_text(
+            p.read_text(encoding="utf-8")
+            + "\nDoc IPs: 192.0.2.1, 198.51.100.2, 203.0.113.3.\n"
+            + "Masked ranges: 10.x.x.x, 172.16.x.x.\n"
+            + "Versions: v10.1.2.3 and Windows build 10.0.19041.1.\n",
+            encoding="utf-8",
+        )
+        expect_pass("doc IPs, masked ranges, and version strings stay allowed")
+
+        # Private control-plane repo references are forbidden outside oldwinter-mode
+        for label, snippet in (
+            ("general-tasks mention", "\nSee private " + "general" + "-tasks repo.\n"),
+            ("oldwinter/dotfiles mention", "\nSync from " + "oldwinter" + "/dotfiles.\n"),
+        ):
+            reset()
+            p = write_skill("demo", "demo", '"Public skill."')
+            p.write_text(p.read_text(encoding="utf-8") + snippet, encoding="utf-8")
+            expect_fail(label, "private control-plane repo reference outside oldwinter-mode", "demo")
+
+        reset()
+        p = write_skill("demo", "demo", '"Generic dotfiles topic."')
+        p.write_text(p.read_text(encoding="utf-8") + "\nManage shell dotfiles safely.\n", encoding="utf-8")
+        p_ow = write_skill("oldwinter-mode", "oldwinter-mode", '"Personal persona."', extra="disable-model-invocation: true")
+        p_ow.write_text(
+            p_ow.read_text(encoding="utf-8") + "\nSee " + "general" + "-tasks for control plane.\n",
+            encoding="utf-8",
+        )
+        (scratch / "oldwinter-mode" / "agents").mkdir(parents=True)
+        (scratch / "oldwinter-mode" / "agents" / "openai.yaml").write_text(
+            'interface:\n  display_name: "oldwinter-mode"\n  short_description: "Personal"\n'
+            '  default_prompt: "Use $oldwinter-mode"\npolicy:\n  allow_implicit_invocation: false\n',
+            encoding="utf-8",
+        )
+        expect_pass("generic dotfiles and oldwinter-mode control-plane exception stay allowed")
+
+        # Published JSON files must be valid UTF-8 JSON; published .sh scripts must use LF
+        reset()
+        write_skill("demo", "demo", '"JSON and shell checks."')
+        (scratch / "demo" / "references").mkdir()
+        (scratch / "demo" / "references" / "sample.json").write_text('{"ok": true}\n', encoding="utf-8")
+        (scratch / "demo" / "scripts").mkdir()
+        (scratch / "demo" / "scripts" / "run.sh").write_bytes(b"#!/usr/bin/env bash\necho ok\n")
+        (scratch / "demo" / "tests").mkdir()
+        (scratch / "demo" / "tests" / "test_run.py").write_text("# ok\n", encoding="utf-8")
+        expect_pass("valid JSON and LF shell script")
+
+        (scratch / "demo" / "references" / "sample.json").write_text('{"broken": }\n', encoding="utf-8")
+        expect_fail("malformed published JSON", "invalid JSON", "sample.json")
+        (scratch / "demo" / "references" / "sample.json").write_text('{"ok": true}\n', encoding="utf-8")
+
+        (scratch / "demo" / "scripts" / "run.sh").write_bytes(b"#!/usr/bin/env bash\r\necho crlf\r\n")
+        expect_fail("CRLF in shell script", "CRLF line endings in shell script", "run.sh")
 
         # agents/openai.yaml validation
         def write_yaml(body: str) -> None:
