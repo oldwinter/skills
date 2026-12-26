@@ -1,20 +1,21 @@
 ---
 name: disk-cleanup
-description: Inspect Linux system-disk usage, report directory shares, and carry out explicitly scoped cleanup or NAS archiving. Use for disk-full, system-drive cleanup, large home directories, temporary files, caches, and storage triage.
+description: "Linux-only system-disk usage inspection (requires /proc/self/mountinfo, GNU du, and GNU df), directory-share reporting, and explicitly scoped cleanup or NAS archiving. Use for Linux disk-full triage, large home directories, caches, and temp files. Not for macOS (use a macOS APFS-aware audit workflow such as macos-storage-audit or native df/du/diskutil) or Windows (use windows-storage-audit or windows-junk-sweep)."
 ---
 
-# Clean a system disk
+# Clean a Linux system disk
 
-Produce a current allocation report, an actionable candidate list, and verified outcomes. Diagnose first. A request to inspect usage or create a skill does not authorize deletion.
+Linux-only workflow (requires Linux `/proc/self/mountinfo`, GNU `du`, and GNU `df`). Produce a current allocation report, an actionable candidate list, and verified outcomes. Diagnose first. A request to inspect usage or create a skill does not authorize deletion.
+
+**Other operating systems**: do not run this skill on macOS or Windows (`scripts/scan.py` fails closed with exit code `2` on non-Linux hosts). On macOS, use a macOS APFS-aware audit workflow (e.g., `macos-storage-audit` or native `df`/`du`/`diskutil`); on Windows, use `windows-storage-audit` or `windows-junk-sweep`.
 
 ## Scan once, then drill down
 
 1. Record the requested filesystem, exclusions, authorization and fixed age cutoff with timezone. Resolve logical paths and their actual filesystems. A symlink into an SSD is not system-disk data.
-2. Run the bundled read-only scanner in a fresh private audit directory.
+2. Run the bundled read-only scanner [`scripts/scan.py`](scripts/scan.py) from this skill's installed directory (resolve `<skill-dir>` from whichever harness loaded this `SKILL.md`) in a fresh private audit directory:
 
 ```bash
-skill="${CODEX_HOME:-$HOME/.codex}/skills/disk-cleanup"
-python3 "$skill/scripts/scan.py" --root / --depth 2 --output "$HOME/.audit/disk-scan-$(date +%Y%m%d-%H%M%S)"
+python3 <skill-dir>/scripts/scan.py --root / --depth 2 --output "$HOME/.audit/disk-scan-$(date +%Y%m%d-%H%M%S)"
 ```
 
 3. Read `summary.json` and `report.md`. Incomplete scans are not authoritative. Inspect `du.stderr.txt` before proposing a targeted privileged retry. Never hide errors with `2>/dev/null`.
