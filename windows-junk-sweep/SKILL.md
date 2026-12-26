@@ -1,6 +1,6 @@
 ---
 name: windows-junk-sweep
-description: "Windows disk junk sweep: parallel scan, four-bucket tiering, mechanical manifest gating, and reparse-safe deletion with per-path receipts. Use when asked to clean up a Windows machine, find and remove junk (大扫除), reclaim tens of GB, decide what is safe to delete from a prior scan, or check whether a bloated WSL/Docker virtual disk can be compacted."
+description: "Multi-slice parallel full-disk Windows junk sweep (大扫除): 4-bucket tiering (delete now / ask / compact / keep), WSL/Docker VHDX compaction, and manifest-gated reparse-safe deletion via bundled scripts/safe_delete.py. Do NOT use for read-only physical storage audits, shadow-storage/WinSxS diagnosis, or single-directory cleanup — use windows-storage-audit instead."
 ---
 
 # Windows junk sweep
@@ -9,12 +9,12 @@ Full-disk junk hunt on Windows: measure every corner in parallel, classify by ho
 
 ## When to Use
 
-- the ask is "clean up this machine", "find and remove junk", "大扫除", "why is my disk full"
-- a storage target needs tens of GB reclaimed on a Windows volume
-- a prior scan exists and someone must decide what is safe to delete
-- a WSL / Docker virtual disk looks bloated and someone asks whether to compact it
+- multi-slice parallel full-disk Windows junk sweeps ("clean up this machine", "find and remove junk", "大扫除", reclaiming tens of GB on a Windows volume)
+- 4-bucket tiering (`delete now / ask / compact / keep`) across a full Windows disk or prior scan findings
+- checking and compacting bloated WSL / Docker `ext4.vhdx` virtual disks
+- executing a gated delete manifest with reparse-safe deletion and per-path receipts via bundled [`scripts/safe_delete.py`](scripts/safe_delete.py)
 
-Do not use for a single known directory, or when the user wants a report without authorisation to delete.
+Do NOT use for read-only physical storage audits, volume/shadow-storage/WinSxS diagnosis, or single-directory cleanup — use `windows-storage-audit` instead.
 
 ## Establish the answer before scanning
 
@@ -75,11 +75,19 @@ Print the blocked list with reasons. Expect workers to hand you aggregate rows w
 
 ## Delete without following junctions
 
-`shutil.rmtree` walks into junctions and deletes the target's contents. Write a recursive deleter that scans with `follow_symlinks=False`, calls `os.rmdir` on a reparse point instead of descending, chmods read-only files, and tolerates locks. Prefix every path with `\\?\` for long names.
+`shutil.rmtree` walks into junctions and deletes the target's contents. Always execute approved delete manifests with the bundled [`scripts/safe_delete.py`](scripts/safe_delete.py). **Never** hand-write a bespoke `shutil.rmtree` call or custom recursive deleter when executing a delete manifest.
 
-Measure each path before and after; report `removed` only when the path is gone, `partial` otherwise. Skip locked files — do not kill the owner.
+```powershell
+python scripts/safe_delete.py delete-manifest.json delete-receipt.json
+```
 
-Delete bottom-up. A deleter that recurses into children but only calls `rmdir` on the top-level path leaves empty skeletons: every byte is gone, the path still exists, a size re-measure reads zero, and a later scan counts thousands of empty directories as findings. Remove each directory after its own children, then run a second pass over any path that still exists. A few survive at zero bytes on explicit deny ACLs — record them rather than taking ownership, which is a separate and unauthorised operation.
+- **Input manifest format**: a JSON array of objects, `[{"path": "C:\\...", "note": "why"}, ...]`.
+- **Per-path receipt statuses**: `scripts/safe_delete.py` measures each path before and after deletion and records one outcome per row in `delete-receipt.json`:
+  - `removed` — the path is completely gone.
+  - `partial` — the path still exists after the pass (for example, locked files skipped without killing their owner, or a zero-byte skeleton surviving on an explicit deny ACL — record these rather than taking ownership, which is a separate and unauthorised operation).
+  - `missing` — the path did not exist when deletion ran.
+  - `refused` (`refused: <reason>`) — blocked by built-in safety guards before touching disk.
+- **Built-in guards and mechanics**: `scripts/safe_delete.py` refuses drive roots, critical Windows roots (`C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)`, `C:\ProgramData`, `C:\Users`, etc.), shallow/relative/empty/placeholder (`<...>`) paths, and user profile roots (`C:\Users\<user>`, `%USERPROFILE%`). It scans with `follow_symlinks=False`, never follows junctions or symlinks (unlinking only the reparse point itself), prefixes Windows paths with `\\?\` for long names, chmods read-only files, tolerates locks, and deletes bottom-up so empty directory skeletons are not left behind. Run a second pass over any `partial` paths only if locks clear.
 
 Snapshot free space before and after the batch, then keep polling. Windows returns space from a mass deletion progressively: free space keeps climbing for minutes afterwards and the first reading understates the result by several GiB. Quote a number only once two consecutive readings agree, and report both the size-based estimate and the converged free-space delta. Expect them to diverge — hardlinks (deleting one link frees nothing), cluster slack, and concurrent writes — and expect the estimate to be the higher of the two.
 

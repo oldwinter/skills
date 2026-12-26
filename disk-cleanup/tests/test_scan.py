@@ -205,6 +205,85 @@ class ScanTests(unittest.TestCase):
         self.assertIsNone(summary)
         self.assertFalse(self.output.exists())
 
+    def test_non_linux_platforms_fail_closed_without_creating_output(self):
+        runner = "\n".join(
+            [
+                "import argparse, datetime, glob, json, os, pathlib, re, runpy, shutil, subprocess, sys",
+                "platform = sys.argv.pop(1)",
+                "script = sys.argv.pop(1)",
+                "sys.argv[0] = script",
+                "sys.platform = platform",
+                "runpy.run_path(script, run_name='__main__')",
+            ]
+        )
+        for platform in ("darwin", "win32"):
+            with self.subTest(platform=platform):
+                output = self.base / f"audit-{platform}"
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        runner,
+                        platform,
+                        str(SCANNER),
+                        "--root",
+                        str(self.root),
+                        "--output",
+                        str(output),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("unsupported OS", result.stderr)
+                self.assertIn(platform, result.stderr)
+                self.assertIn("macos-storage-audit", result.stderr)
+                self.assertIn("windows-storage-audit", result.stderr)
+                self.assertIn("windows-junk-sweep", result.stderr)
+                self.assertFalse(output.exists())
+
+    def test_missing_mountinfo_fails_closed_without_creating_output(self):
+        runner = "\n".join(
+            [
+                "import argparse, datetime, glob, json, os, pathlib, re, runpy, shutil, subprocess, sys",
+                "from unittest.mock import patch",
+                "script = sys.argv.pop(1)",
+                "sys.argv[0] = script",
+                "sys.platform = 'linux'",
+                "original = pathlib.Path.read_text",
+                "def fake_read(p, *a, **k):",
+                "    if p.as_posix() == '/proc/self/mountinfo':",
+                "        raise FileNotFoundError('/proc/self/mountinfo')",
+                "    return original(p, *a, **k)",
+                "with patch.object(shutil, 'which', return_value='/usr/bin/fake'), patch.object(pathlib.Path, 'read_text', fake_read):",
+                "    runpy.run_path(script, run_name='__main__')",
+            ]
+        )
+        output = self.base / "audit-missing-mountinfo"
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                runner,
+                str(SCANNER),
+                "--root",
+                str(self.root),
+                "--output",
+                str(output),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("/proc/self/mountinfo", result.stderr)
+        self.assertIn("macos-storage-audit", result.stderr)
+        self.assertIn("windows-storage-audit", result.stderr)
+        self.assertFalse(output.exists())
+
     @unittest.skipUnless(LINUX_SCAN_ENV, "requires Linux /proc/self/mountinfo and GNU du/df")
     def test_payload_and_source_permissions_remain(self):
         payload = self.root / "keep"

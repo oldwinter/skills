@@ -1,13 +1,15 @@
 ---
 name: change-evidence
-description: "Capture and deliver screen-recorded evidence covering the baseline or reproduction, changed behavior, and acceptance results. Use when making UI/UX, frontend, visual, responsive, accessibility, interaction, or animation changes or fixing bugs in user-facing surfaces."
+description: "Capture lightweight single-path screen-recording or headless/CI trace evidence for non-visual interaction, accessibility, or behavioral bug reproductions where side-by-side before/after comparison panels are not needed (or when explicitly invoked). Do NOT use for general UI/UX, styling, layout, or PR before/after visual comparisons — use visual-change-proof instead."
 ---
 
 # Change Evidence
 
 ## Trigger
 
-Use this skill for UI/UX, frontend, visual, responsive, accessibility, interaction, or animation changes and for bug fixes in those user-facing surfaces. Pure backend, data, CLI, infrastructure, documentation, and non-visual refactoring work is outside this skill unless it also changes user-facing behavior.
+Use this skill for lightweight single-path screen-recording or headless/CI trace evidence covering non-visual interaction, accessibility, or behavioral bug reproductions where side-by-side before/after comparison panels are not needed (or when explicitly invoked as `change-evidence`).
+
+Do NOT use this skill for general UI/UX, frontend, styling, layout, responsive, animation, or PR before/after visual comparisons — use `visual-change-proof` instead. Pure backend, data, CLI, infrastructure, documentation, and non-visual refactoring work with no user-facing acceptance path is also outside this skill.
 
 ## Completion contract
 

@@ -1,7 +1,7 @@
 interface:
   display_name: "Windows Storage Audit"
-  short_description: "Measure Windows disk usage and verify scoped cleanup"
-  default_prompt: "Use $windows-storage-audit to scan this Windows device and prepare or execute the authorized cleanup scope."
+  short_description: "Deep Windows physical storage audit, WinSxS/VSS diagnosis, and targeted single-root cleanup"
+  default_prompt: "Use $windows-storage-audit to run a read-only physical storage audit, diagnose volume/shadow-storage/WinSxS usage, or execute an authorized targeted single-root cleanup."
 
 policy:
   allow_implicit_invocation: true

@@ -1,13 +1,13 @@
 ---
 name: orch-claude-pi-codex
-description: Claude architects and commands, pi workers implement in parallel, codex reviews independently, Claude synthesizes. Use for /orch-claude-pi-codex, multi-file features, parallel implementation that needs a separate reviewer, or when the user asks for the Claude→pi→codex→Claude orchestration pattern.
+description: "Fixed 4-stage Orca pipeline: Claude (architect/commander) → parallel pi workers (implement) → codex (review) → Claude (synthesize). Use strictly for /orch-claude-pi-codex or when the user explicitly requests this Claude→pi→codex→Claude pipeline. For choosing among other harnesses/models, casting custom multi-family teams, or re-casting around unavailable harnesses, use swarm-cast instead."
 ---
 
 # orch-claude-pi-codex
 
-Role-specialized Orca orchestration. Claude is the architect and commander; pi workers implement in parallel; codex reviews independently; Claude synthesizes and reports.
+Strictly for the fixed 4-stage Orca pipeline: **Claude (architect/commander) -> parallel pi workers (implement) -> codex (review) -> Claude (synthesize)** (or explicit `/orch-claude-pi-codex` invocation).
 
-Read [references/paradigms.md](references/paradigms.md) when choosing a different shape. Read [references/task-specs.md](references/task-specs.md) before writing a spec.
+For choosing among other harnesses or models, casting custom multi-family teams, or re-casting around unavailable harnesses, use `swarm-cast` instead. Read [references/paradigms.md](references/paradigms.md) when choosing a different shape within this stack. Read [references/task-specs.md](references/task-specs.md) before writing a spec.
 
 ## Preconditions
 

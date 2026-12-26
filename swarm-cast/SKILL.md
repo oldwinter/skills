@@ -1,6 +1,6 @@
 ---
 name: swarm-cast
-description: 'Cast a swarm across harnesses: choose which agent does each role, then run the workers through Orca. Use when the work needs more than one agent family — a "swarm" or multi-agent team, "which harness/model should do this", a standing split such as "Codex for backend, Agy for UI", or a task spanning backend, UI, external research, and independent review. Also use when review must come from a different family than the author, or when a harness is unavailable and the work needs re-casting. For parallel work inside one harness, use your own subagents or the `swarm` skill instead.'
+description: 'Cast roles across agent harnesses and run them through Orca. Use for multi-family teams, choosing harnesses/models per role (e.g., Codex for backend, Agy for UI, Grok for research), cross-family independent review, or re-casting around an unavailable harness. For the fixed Claude→pi→codex→Claude pipeline (/orch-claude-pi-codex), use orch-claude-pi-codex instead; for parallel work inside one harness, use subagents or the swarm skill.'
 ---
 
 # Swarm cast
@@ -75,6 +75,7 @@ Declared fallbacks — when you use one, name it in the report:
 
 ## Boundaries
 
+- Fixed Claude → pi → codex → Claude pipeline (`/orch-claude-pi-codex`) → `orch-claude-pi-codex`.
 - One harness, many workers → `swarm` or your own subagents; no cast needed.
 - One role, one worker → dispatch it through `orchestration` directly.
 - Placement, gates, task DAGs, recovery → the matching `orchestration` reference.

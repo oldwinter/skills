@@ -1,11 +1,13 @@
 ---
 name: windows-storage-audit
-description: Scan Windows disks from their roots, explain physical storage use and cleanup feasibility, then execute scoped cleanup with before/after evidence when authorized. Use for deep disk audits, storage reduction targets, caches, installers, or protected system space.
+description: "Read-only deep Windows physical storage audits, volume/shadow-storage/WinSxS diagnosis, hardlink-accurate space budgets, cleanup feasibility, or targeted single-root cleanup with before/after evidence. For multi-slice parallel full-disk junk sweeps (大扫除), 4-bucket tiering, or WSL/Docker VHDX compaction, use windows-junk-sweep instead."
 ---
 
 # Windows storage audit and cleanup
 
-Use Windows APIs and native PowerShell. Produce a measured space budget, concrete cleanup candidates, and evidence of any authorized changes. Preserve the user's retained apps, games, documents, development state, and recovery requirements across turns.
+Read-only deep Windows physical storage audits, volume/shadow-storage/WinSxS diagnosis, hardlink-accurate space budgets, cleanup feasibility, and targeted single-root cleanup using Windows APIs and native PowerShell. Preserve the user's retained apps, games, documents, development state, and recovery requirements across turns.
+
+For multi-slice parallel full-disk junk sweeps (大扫除), 4-bucket tiering (`delete now / ask / compact / keep`), or WSL/Docker VHDX compaction, use `windows-junk-sweep` instead.
 
 ## Establish the scope
 

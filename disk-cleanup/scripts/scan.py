@@ -15,6 +15,16 @@ parser.add_argument("--root", default="/")
 parser.add_argument("--depth", type=int, choices=range(1, 5), default=2)
 parser.add_argument("--output", required=True, help="New private audit directory. Existing paths are refused.")
 args = parser.parse_args()
+if sys.platform != "linux":
+    print(
+        f"disk-cleanup/scripts/scan.py: unsupported OS ({sys.platform}). "
+        "This scanner requires Linux (/proc/self/mountinfo, GNU du, GNU df). "
+        "Safe alternatives: on macOS use a macOS APFS-aware audit workflow "
+        "(e.g., macos-storage-audit or native df/du/diskutil); "
+        "on Windows use windows-storage-audit or windows-junk-sweep.",
+        file=sys.stderr,
+    )
+    sys.exit(2)
 root = Path(args.root).expanduser().resolve(strict=True)
 output = Path(args.output).expanduser().resolve()
 if not root.is_dir():
@@ -23,7 +33,18 @@ if output == root or output in root.parents:
     parser.error("--output cannot contain the scanned root")
 if not shutil.which("du") or not shutil.which("df"):
     parser.error("GNU du and df are required")
-mount_text = Path("/proc/self/mountinfo").read_text(encoding="utf-8")
+try:
+    mount_text = Path("/proc/self/mountinfo").read_text(encoding="utf-8")
+except FileNotFoundError:
+    print(
+        "disk-cleanup/scripts/scan.py: /proc/self/mountinfo not found. "
+        "This scanner requires Linux (/proc/self/mountinfo, GNU du, GNU df). "
+        "Safe alternatives: on macOS use a macOS APFS-aware audit workflow "
+        "(e.g., macos-storage-audit or native df/du/diskutil); "
+        "on Windows use windows-storage-audit or windows-junk-sweep.",
+        file=sys.stderr,
+    )
+    sys.exit(2)
 mounts = []
 for line in mount_text.splitlines():
     fields = line.split()

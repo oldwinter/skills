@@ -1,6 +1,6 @@
 ---
 name: visual-change-proof
-description: "Mandatory visual verification and before/after screenshot + screen-recording proof for any change touching UI, UX, Web, desktop/mobile clients, design, styling, layout, responsive behavior, animations, or visual bug fixes (修改 UI、UX、Web、客户端、设计或任何视觉与交互改动时必须触发). Captures real rendered baseline (before) and changed (after) states across affected desktop and mobile viewports, checks layout overflow and console health, and delivers side-by-side comparison screenshots and MP4 recordings."
+description: "Default visual verification for UI/UX, Web, desktop/mobile styling, layout, responsive, and PR changes (修改 UI/UX、Web、客户端视觉与布局改动必触发): side-by-side before/after screenshots & MP4s. Use change-evidence only for lightweight single-path repro or CI traces."
 ---
 
 # Visual Change Proof
@@ -9,12 +9,12 @@ Verify every visual, UI, UX, Web, desktop/mobile client, or design change in a r
 
 ## Scope
 
-Trigger whenever a task changes or fixes:
+This skill is the **primary default** for UI/UX, Web, desktop/mobile visual, styling, layout, and responsive changes, as well as PR before/after side-by-side comparison screenshots and MP4 videos (`scripts/compose-comparison.sh`). Trigger whenever a task changes or fixes:
 - Web UI, pages, components, styles, themes, typography, spacing, icons, dialogs, tooltips, or animations
 - Desktop or mobile client UI (Electron, Tauri, native windows, webviews)
 - UX flows, interaction states (hover, focus, disabled, loading, empty, error, offline), or responsive layouts
 
-Skip pure backend, CLI, infrastructure, docs-only, or non-visual refactoring tasks.
+**Boundary**: Use `change-evidence` only for lightweight single-path bug-repro or headless/CI trace recordings where side-by-side before/after visual comparison panels are not needed. Skip pure backend, CLI, infrastructure, docs-only, or non-visual refactoring tasks.
 
 ## Workflow
 
@@ -51,7 +51,11 @@ Capture the unmodified baseline through a repeatable, deterministic walkthrough 
 Use the bundled helper [`scripts/compose-comparison.sh`](./scripts/compose-comparison.sh) (requires `ffmpeg` / `ffprobe`) to produce universally playable H.264 `.mp4` videos and side-by-side **BEFORE | AFTER** comparisons:
 
 ```bash
-# Side-by-side comparison video (also converts raw videos to H.264 MP4)
+# Convert individual raw recordings to universally playable H.264 MP4
+scripts/compose-comparison.sh mp4 <before.webm> <out-dir>/before-desktop.mp4
+scripts/compose-comparison.sh mp4 <after.webm> <out-dir>/after-desktop.mp4
+
+# Side-by-side comparison video
 scripts/compose-comparison.sh video \
   <before.webm> <after.webm> <out-dir>/comparison-desktop.mp4 \
   960 "BEFORE (base)" "AFTER (fix)"

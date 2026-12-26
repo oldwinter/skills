@@ -1,7 +1,7 @@
 interface:
   display_name: "Windows Junk Sweep"
-  short_description: "Scan, tier, gate, and safely delete Windows disk junk"
-  default_prompt: "Use $windows-junk-sweep to partition a Windows volume, tier cleanup candidates, gate the delete manifest, and execute authorized reparse-safe cleanup."
+  short_description: "Full-disk Windows junk sweep, 4-bucket tiering, VHDX compaction, and reparse-safe deletion"
+  default_prompt: "Use $windows-junk-sweep to run a multi-slice full-disk Windows junk sweep, produce 4-bucket tiers (delete now / ask / compact / keep), evaluate WSL/Docker VHDX compaction, and execute gated manifests with scripts/safe_delete.py."
 
 policy:
   allow_implicit_invocation: true
