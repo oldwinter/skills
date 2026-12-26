@@ -7,7 +7,6 @@ import ntpath
 import os
 from pathlib import Path
 import posixpath
-import shutil
 import stat
 import subprocess
 import sys
