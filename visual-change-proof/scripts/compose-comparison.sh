@@ -41,6 +41,10 @@ find_bold_font() {
   return 1
 }
 
+ffmpeg_has_drawtext() {
+  ffmpeg -hide_banner -filters 2>/dev/null | awk '$2 == "drawtext" { found = 1 } END { exit !found }'
+}
+
 escape_drawtext() {
   printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g" -e 's/:/\\:/g'
 }
@@ -65,15 +69,20 @@ make_filter() {
   local left_draw=""
   local right_draw=""
   if [[ -n "$font" ]]; then
-    local l_esc r_esc font_size
-    l_esc="$(escape_drawtext "$left_label")"
-    r_esc="$(escape_drawtext "$right_label")"
-    font_size=20
-    if [[ "$pane_w" != "0" && "$pane_w" -lt 480 ]]; then
-      font_size=16
+    if ffmpeg_has_drawtext; then
+      local font_esc l_esc r_esc font_size
+      font_esc="$(escape_drawtext "$font")"
+      l_esc="$(escape_drawtext "$left_label")"
+      r_esc="$(escape_drawtext "$right_label")"
+      font_size=20
+      if [[ "$pane_w" != "0" && "$pane_w" -lt 480 ]]; then
+        font_size=16
+      fi
+      left_draw=",drawtext=fontfile='${font_esc}':text='${l_esc}':fontcolor=#fecaca:fontsize=${font_size}:x=(w-text_w)/2:y=(${header_h}-text_h)/2"
+      right_draw=",drawtext=fontfile='${font_esc}':text='${r_esc}':fontcolor=#bbf7d0:fontsize=${font_size}:x=(w-text_w)/2:y=(${header_h}-text_h)/2"
+    else
+      echo "Warning: ffmpeg lacks the drawtext filter; omitting header text labels." >&2
     fi
-    left_draw=",drawtext=fontfile=${font}:text='${l_esc}':fontcolor=#fecaca:fontsize=${font_size}:x=(w-text_w)/2:y=(${header_h}-text_h)/2"
-    right_draw=",drawtext=fontfile=${font}:text='${r_esc}':fontcolor=#bbf7d0:fontsize=${font_size}:x=(w-text_w)/2:y=(${header_h}-text_h)/2"
   fi
 
   printf '%s' "\

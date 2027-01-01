@@ -60,6 +60,12 @@ class ComposeComparisonTests(unittest.TestCase):
             fake_ffmpeg = stub_bin / "ffmpeg"
             fake_ffmpeg.write_text(
                 "#!/usr/bin/env bash\n"
+                "if [[ \"$*\" == *\"-filters\"* ]]; then\n"
+                "  if [[ \"${FAKE_DRAWTEXT:-1}\" == \"1\" ]]; then\n"
+                "    printf ' T. drawtext          V->V       Draw text\\n'\n"
+                "  fi\n"
+                "  exit 0\n"
+                "fi\n"
                 f"printf 'ffmpeg:%s\\n' \"$*\" >> {str(log_file)!r}\n"
                 "exit 0\n",
                 encoding="utf-8",
@@ -149,6 +155,25 @@ class ComposeComparisonTests(unittest.TestCase):
             self.assertIn("-frames:v 1", calls)
             self.assertIn("scale=400:-2:flags=lanczos,", calls)
             self.assertIn("scale=trunc(iw/2)*2:trunc(ih/2)*2,", calls)
+
+            # When ffmpeg lacks drawtext, image/video omit drawtext and warn cleanly
+            no_drawtext_env = dict(env, FAKE_DRAWTEXT="0")
+            log_file.write_text("", encoding="utf-8")
+            res_no_dt = run_script(
+                "image",
+                str(tmp / "before.png"),
+                str(tmp / "after.png"),
+                str(tmp / "panels" / "panel-no-dt.png"),
+                "400",
+                "BEFORE",
+                "AFTER",
+                custom_env=no_drawtext_env,
+            )
+            self.assertEqual(res_no_dt.returncode, 0, res_no_dt.stderr)
+            self.assertNotIn("drawtext=", log_file.read_text(encoding="utf-8"))
+            if "drawtext=" in calls:
+                self.assertIn("fontfile='", calls)
+                self.assertIn("omitting header text labels", res_no_dt.stderr)
 
             # Missing ffmpeg exits 1 with clear error message
             minimal_env = dict(os.environ, PATH="/nonexistent-dir-only")
