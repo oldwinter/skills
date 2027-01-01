@@ -175,8 +175,23 @@ class ScanTests(unittest.TestCase):
         flag = subprocess.run(["fsutil.exe", "sparse", "setflag", str(data)], capture_output=True)
         if flag.returncode:
             self.skipTest("Sparse files unavailable on this volume")
+        # Avoid stream.truncate(): on Windows CPython calls UCRT _chsize_s(), which
+        # writes zero blocks and can allocate sparse NTFS chunks unpredictably.
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.SetFilePointerEx.argtypes = [wintypes.HANDLE, ctypes.c_longlong, ctypes.c_void_p, wintypes.DWORD]
+        kernel.SetFilePointerEx.restype = wintypes.BOOL
+        kernel.SetEndOfFile.argtypes = [wintypes.HANDLE]
+        kernel.SetEndOfFile.restype = wintypes.BOOL
         with data.open("r+b") as stream:
-            stream.truncate(64 * 1024 * 1024)
+            handle = wintypes.HANDLE(msvcrt.get_osfhandle(stream.fileno()))
+            if not kernel.SetFilePointerEx(handle, 64 * 1024 * 1024, None, 0):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if not kernel.SetEndOfFile(handle):
+                raise ctypes.WinError(ctypes.get_last_error())
         result, output = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         totals = self.summary(output)["roots"][str(self.root)]
