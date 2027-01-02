@@ -8,7 +8,13 @@ import tempfile
 import unittest
 
 
-SCANNER = Path(__file__).resolve().parents[1] / "scripts" / "scan.py"
+SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "scripts"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import scan as scan_mod  # noqa: E402
+
+SCANNER = SCRIPTS_DIR / "scan.py"
 LINUX_SCAN_ENV = (
     sys.platform == "linux"
     and Path("/proc/self/mountinfo").is_file()
@@ -64,13 +70,30 @@ class ScanTests(unittest.TestCase):
         self.assertIn("--root", result.stdout)
         self.assertIn("--output", result.stdout)
 
+    @unittest.skipUnless(LINUX_SCAN_ENV, "requires Linux /proc/self/mountinfo and GNU du/df")
     def test_root_file_is_rejected(self):
         not_a_dir = self.base / "file.txt"
         not_a_dir.write_text("hello", encoding="utf-8")
         result, summary = self.scan(root=not_a_dir)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--root must be a directory", result.stderr)
         self.assertIsNone(summary)
         self.assertFalse(self.output.exists())
+
+    def test_compute_rows_sets_root_slash_parent_percent_to_none(self):
+        root = Path("/")
+        rows = scan_mod.compute_rows({str(root): 1000, str(root / "var"): 400}, root, 2000)
+        by_path = {row["path"]: row for row in rows}
+        self.assertIsNone(by_path[str(root)]["parent_percent"])
+        self.assertEqual(by_path[str(root)]["scope_percent"], 100.0)
+        self.assertEqual(by_path[str(root / "var")]["parent_percent"], 40.0)
+
+    def test_escape_du_exclude_escapes_backslashes_and_glob_metacharacters(self):
+        escaped = scan_mod.escape_du_exclude(r"/mnt/a\b[1]*?")
+        self.assertIn("\\\\", escaped)
+        self.assertIn("[[]", escaped)
+        self.assertIn("[*]", escaped)
+        self.assertIn("[?]", escaped)
 
     @unittest.skipUnless(LINUX_SCAN_ENV, "requires Linux /proc/self/mountinfo and GNU du/df")
     def test_depth_and_percentages(self):
@@ -178,9 +201,11 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep")
         self.assertEqual(list(self.output.iterdir()), [sentinel])
 
+    @unittest.skipUnless(LINUX_SCAN_ENV, "requires Linux /proc/self/mountinfo and GNU du/df")
     def test_output_cannot_contain_source(self):
         result, summary = self.scan(output=self.base)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--output cannot contain the scanned root", result.stderr)
         self.assertIsNone(summary)
         self.assertTrue(self.root.exists())
 
@@ -199,6 +224,7 @@ class ScanTests(unittest.TestCase):
         self.assertIn("permission denied", (self.output / "du.stderr.txt").read_text(encoding="utf-8"))
         self.assertIn("INCOMPLETE", (self.output / "report.md").read_text(encoding="utf-8"))
 
+    @unittest.skipUnless(LINUX_SCAN_ENV, "requires Linux /proc/self/mountinfo and GNU du/df")
     def test_missing_root_is_not_a_success(self):
         result, summary = self.scan(root=self.root / "missing")
         self.assertNotEqual(result.returncode, 0)
@@ -239,7 +265,7 @@ class ScanTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn("unsupported OS", result.stderr)
                 self.assertIn(platform, result.stderr)
-                self.assertIn("macos-storage-audit", result.stderr)
+                self.assertIn("df/du/diskutil", result.stderr)
                 self.assertIn("windows-storage-audit", result.stderr)
                 self.assertIn("windows-junk-sweep", result.stderr)
                 self.assertFalse(output.exists())
@@ -280,7 +306,7 @@ class ScanTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("/proc/self/mountinfo", result.stderr)
-        self.assertIn("macos-storage-audit", result.stderr)
+        self.assertIn("df/du/diskutil", result.stderr)
         self.assertIn("windows-storage-audit", result.stderr)
         self.assertFalse(output.exists())
 

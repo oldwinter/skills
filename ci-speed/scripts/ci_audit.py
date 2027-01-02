@@ -29,8 +29,8 @@ from typing import Any, Final
 from urllib.parse import quote, unquote, urlparse
 
 DEFAULT_SETUP_PATTERN: Final = (
-    r"^(set up job|set up |run actions/checkout|checkout|install|cache|"
-    r"download|initialize|post |complete job|upload )"
+    r"^(set up job|set up |run [^/]+/(?:checkout|setup-|cache|upload-artifact|download-artifact)|"
+    r"checkout|install|cache|download|initialize|post |complete job|upload )"
 )
 GITLAB_CMD_SETUP_PATTERN: Final = (
     r"^(?:\.? ?\S*setup|\.? ?\S*ci_ap[kt]|mkdir -p |export |"
@@ -39,10 +39,10 @@ GITLAB_CMD_SETUP_PATTERN: Final = (
 )
 GITLAB_CMD_SETUP_RE: Final = re.compile(GITLAB_CMD_SETUP_PATTERN, re.IGNORECASE)
 ANSI_RE: Final = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\r")
-SECTION_MARKER_RE: Final = re.compile(r"section_(start|end):(\d+(?:\.\d+)?):([A-Za-z0-9_.:-]+)")
+SECTION_MARKER_RE: Final = re.compile(r"section_(start|end):(\d+(?:\.\d+)?):([A-Za-z0-9_.:-]+)(?:\[[^\]]*\])?")
 LINE_TS_RE: Final = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)\s+\S+\s+(.*)$")
 SCRIPT_SECTIONS: Final = frozenset({"step_script", "build_script"})
-GITHUB_COMPLETED_CONCLUSIONS: Final = frozenset({"success", "failure"})
+GITHUB_COMPLETED_CONCLUSIONS: Final = frozenset({"success", "failure", "timed_out"})
 GITLAB_COMPLETED_STATUSES: Final = frozenset({"success", "failed"})
 CLI_TIMEOUT_SECONDS: Final = 60
 MAX_JOB_PAGES: Final = 50
@@ -147,6 +147,15 @@ def git_remote_url() -> str | None:
     return url or None
 
 
+def _host_from_remote(remote_url: str) -> str:
+    if "://" in remote_url:
+        return (urlparse(remote_url).hostname or "").lower()
+    if ":" in remote_url:
+        left = remote_url.split(":", 1)[0]
+        return left.rsplit("@", 1)[-1].lower()
+    return remote_url.lower()
+
+
 def detect_forge(
     explicit: str,
     remote_url: str | None,
@@ -160,10 +169,10 @@ def detect_forge(
     if workflow:
         return "github"
     if remote_url:
-        lowered = remote_url.lower()
-        if "github.com" in lowered:
+        remote_host = _host_from_remote(remote_url)
+        if remote_host == "github.com" or remote_host.endswith(".github.com"):
             return "github"
-        if "gitlab" in lowered:
+        if "gitlab" in remote_host:
             return "gitlab"
     if os.environ.get("GITLAB_HOST"):
         return "gitlab"
@@ -182,7 +191,7 @@ def _repo_path_from_remote(remote_url: str) -> str | None:
 
 
 def resolve_repo(explicit: str | None) -> str:
-    if explicit:
+    if explicit is not None:
         cleaned = explicit.strip()
         if not cleaned:
             raise SystemExit("invalid GitHub repository; pass --repo owner/name")
@@ -197,7 +206,7 @@ def resolve_repo(explicit: str | None) -> str:
 
 
 def resolve_gitlab_project(explicit: str | None, remote_url: str | None) -> str:
-    if explicit:
+    if explicit is not None:
         raw = explicit.strip()
         if raw.isdigit():
             return raw
@@ -317,9 +326,13 @@ def collate(
             for step in raw_steps if isinstance(raw_steps, list) else []:
                 if not isinstance(step, dict):
                     continue
-                duration = seconds(
-                    parse_time(step.get("started_at")), parse_time(step.get("completed_at"))
-                )
+                if step.get("conclusion") == "skipped":
+                    continue
+                step_start = parse_time(step.get("started_at"))
+                step_end = parse_time(step.get("completed_at"))
+                if step_start is None or step_end is None:
+                    continue
+                duration = seconds(step_start, step_end)
                 step_name = str(step.get("name", ""))
                 if setup_pattern.search(step_name.lower()):
                     setup += duration
@@ -342,15 +355,15 @@ def collate(
     return {"jobs": jobs, "steps": steps}
 
 
-def split_gitlab_trace(
+def _split_gitlab_trace_with_sections(
     trace_text: str,
     started_at: str | None,
     finished_at: str | None,
     setup_pattern: re.Pattern[str],
     *,
     duration_hint: float | None = None,
-) -> tuple[float, float, list[tuple[str, float]]]:
-    """Split a GitLab CI job trace into (setup_seconds, work_seconds, slow_steps)."""
+) -> tuple[float, float, list[tuple[str, float]], list[tuple[str, float]]]:
+    """Split a GitLab CI job trace into (setup_seconds, work_seconds, slow_steps, all_sections)."""
     start_dt = parse_time(started_at)
     finish_dt = parse_time(finished_at)
     total = seconds(start_dt, finish_dt)
@@ -362,6 +375,7 @@ def split_gitlab_trace(
     section_durations: list[tuple[str, float]] = []
     in_step_script = False
     work_start: dt.datetime | None = None
+    saw_setup_cmd_in_script = False
     step_script_start_ts: dt.datetime | None = None
     step_script_end_ts: dt.datetime | None = None
 
@@ -387,9 +401,12 @@ def split_gitlab_trace(
                     if line_ts is not None and step_script_end_ts is None:
                         step_script_end_ts = line_ts
 
-        if in_step_script and line_ts is not None and work_start is None and body.startswith("$ "):
-            cmd = body[2:].strip()
-            if not (setup_pattern.search(cmd.lower()) or GITLAB_CMD_SETUP_RE.search(cmd)):
+        cmd_body = SECTION_MARKER_RE.sub("", body).lstrip()
+        if in_step_script and line_ts is not None and work_start is None and cmd_body.startswith("$ "):
+            cmd = cmd_body[2:].strip()
+            if setup_pattern.search(cmd.lower()) or GITLAB_CMD_SETUP_RE.search(cmd):
+                saw_setup_cmd_in_script = True
+            else:
                 work_start = line_ts
 
     if work_start is not None and (start_dt is not None or total > 0 or step_script_end_ts is not None):
@@ -401,6 +418,10 @@ def split_gitlab_trace(
             if total > 0
             else seconds(start_dt or step_script_start_ts, work_start)
         )
+    elif saw_setup_cmd_in_script:
+        # Every timestamped command observed inside step_script was setup (e.g. failed mirror install).
+        work_s = 0.0
+        setup_s = total if total > 0 else sum(dur for _, dur in section_durations)
     else:
         step_total = sum(dur for name, dur in section_durations if name in SCRIPT_SECTIONS)
         if step_total > 0 or section_durations:
@@ -413,7 +434,26 @@ def split_gitlab_trace(
             setup_s = 0.0
 
     slow_steps = [(name, dur) for name, dur in section_durations if dur > 0.4]
-    return round(setup_s, 1), round(work_s, 1), slow_steps
+    return round(setup_s, 1), round(work_s, 1), slow_steps, section_durations
+
+
+def split_gitlab_trace(
+    trace_text: str,
+    started_at: str | None,
+    finished_at: str | None,
+    setup_pattern: re.Pattern[str],
+    *,
+    duration_hint: float | None = None,
+) -> tuple[float, float, list[tuple[str, float]]]:
+    """Split a GitLab CI job trace into (setup_seconds, work_seconds, slow_steps)."""
+    setup_s, work_s, slow_steps, _ = _split_gitlab_trace_with_sections(
+        trace_text,
+        started_at,
+        finished_at,
+        setup_pattern,
+        duration_hint=duration_hint,
+    )
+    return setup_s, work_s, slow_steps
 
 
 def _expect_gitlab_list(payload: Any, endpoint: str) -> list[Any]:
@@ -509,14 +549,14 @@ def collate_gitlab(
                 trace = glab_fn(
                     f"projects/{project}/jobs/{job_id}/trace", host=host, raw=True
                 )
-                setup_s, work_s, slow_steps = split_gitlab_trace(
+                setup_s, work_s, slow_steps, all_sections = _split_gitlab_trace_with_sections(
                     str(trace or ""),
                     job.get("started_at"),
                     job.get("finished_at"),
                     setup_pattern,
                     duration_hint=total_s,
                 )
-                for sec_name, sec_dur in slow_steps:
+                for sec_name, sec_dur in all_sections:
                     steps[f"section:{sec_name}"].append(sec_dur)
             jobs[name].append(
                 {

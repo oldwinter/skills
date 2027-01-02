@@ -112,7 +112,15 @@ class SetupPatternTests(unittest.TestCase):
         self.pattern = re.compile(ci_audit.DEFAULT_SETUP_PATTERN, re.IGNORECASE)
 
     def test_counts_known_setup_steps(self) -> None:
-        for name in ("Set up job", "Run actions/checkout@abc", "Install dependencies", "cache restore"):
+        for name in (
+            "Set up job",
+            "Run actions/checkout@abc",
+            "Run actions/setup-python@v5",
+            "Run actions/cache@v4",
+            "Run astral-sh/setup-uv@v3",
+            "Install dependencies",
+            "cache restore",
+        ):
             with self.subTest(name=name):
                 self.assertIsNotNone(self.pattern.search(name.lower()))
 
@@ -382,6 +390,15 @@ class GitLabHelpersTests(unittest.TestCase):
             ci_audit.detect_forge("github", "https://gitlab.example.com/group/repo.git", None, None),
             "github",
         )
+        # Hostname matching ignores repo path containing 'github.com'
+        self.assertEqual(
+            ci_audit.detect_forge("auto", "https://gitlab.example.com/team/github.com-mirror.git", None, None),
+            "gitlab",
+        )
+        with self.assertRaises(SystemExit):
+            ci_audit.resolve_repo("")
+        with self.assertRaises(SystemExit):
+            ci_audit.resolve_gitlab_project("", "https://gitlab.example.com/g/r.git")
 
     def test_resolve_gitlab_project_formats(self) -> None:
         self.assertEqual(ci_audit.resolve_gitlab_project("90", None), "90")
@@ -440,6 +457,85 @@ class GitLabHelpersTests(unittest.TestCase):
         )
         self.assertEqual(work_s, 40.0)
         self.assertEqual(setup_s, 20.0)
+
+    def test_split_gitlab_trace_all_setup_failed_and_same_line_section_start(self) -> None:
+        # All-setup failed step_script (e.g. hung pip install) must count as setup, not work
+        failed_setup = "\n".join(
+            [
+                "2026-01-01T12:00:00Z 00O section_start:100:prepare_executor",
+                "2026-01-01T12:00:05Z 00O section_end:105:prepare_executor",
+                "2026-01-01T12:00:05Z 00O section_start:105:step_script",
+                "2026-01-01T12:00:06Z 01O $ pip install -r requirements.txt",
+                "2026-01-01T12:05:06Z 00O section_end:406:step_script",
+            ]
+        )
+        setup_s, work_s, _ = ci_audit.split_gitlab_trace(
+            failed_setup, "2026-01-01T12:00:00Z", "2026-01-01T12:05:06Z", self.pattern
+        )
+        self.assertEqual(setup_s, 306.0)
+        self.assertEqual(work_s, 0.0)
+
+        # Same-line section_start + '$ pytest part1' must detect work immediately
+        same_line = "\n".join(
+            [
+                "2026-01-01T12:00:00Z 00O section_start:100:step_script[collapsed=true]\r\x1b[0K\x1b[32;1m$ pytest part1\x1b[0;m",
+                "2026-01-01T12:00:20Z 01O $ pytest part2",
+                "2026-01-01T12:00:40Z 00O section_end:140:step_script",
+            ]
+        )
+        setup_s, work_s, _ = ci_audit.split_gitlab_trace(
+            same_line, "2026-01-01T12:00:00Z", "2026-01-01T12:00:40Z", self.pattern
+        )
+        self.assertEqual(setup_s, 0.0)
+        self.assertEqual(work_s, 40.0)
+
+    def test_skipped_github_steps_and_fast_gitlab_sections_do_not_skew_averages(self) -> None:
+        # GitHub skipped step must not add 0.0 to steps average
+        collated = ci_audit.collate(
+            "o/r",
+            [{"databaseId": 1}, {"databaseId": 2}],
+            self.pattern,
+            gh=lambda args: {
+                "jobs": [
+                    {
+                        "name": "ci",
+                        "conclusion": "timed_out" if "/runs/1/" in args[1] else "success",
+                        "created_at": "2026-01-01T12:00:00Z",
+                        "started_at": "2026-01-01T12:00:00Z",
+                        "completed_at": "2026-01-01T12:01:00Z",
+                        "steps": [
+                            {
+                                "name": "Slow step",
+                                "conclusion": "success" if "/runs/1/" in args[1] else "skipped",
+                                "started_at": "2026-01-01T12:00:00Z" if "/runs/1/" in args[1] else None,
+                                "completed_at": "2026-01-01T12:01:00Z" if "/runs/1/" in args[1] else None,
+                            }
+                        ],
+                    }
+                ]
+            },
+        )
+        self.assertEqual(len(collated["jobs"]["ci"]), 2)
+        self.assertEqual(collated["steps"]["Slow step"], [60.0])
+
+        # GitLab fast sections <= 0.4s must remain in section average denominator
+        traces = {
+            10: "section_start:100:restore_cache\nsection_end:120:restore_cache\n",
+            11: "section_start:100:restore_cache\nsection_end:100.2:restore_cache\n",
+            12: "section_start:100:restore_cache\nsection_end:100.2:restore_cache\n",
+        }
+
+        def fake_glab(path: str, *, host=None, raw: bool = False):
+            if "/jobs?" in path:
+                pid = int(path.split("/pipelines/")[1].split("/")[0])
+                return [{"id": pid, "name": "build", "status": "success", "duration": 25.0, "queued_duration": 0.0}]
+            jid = int(path.split("/jobs/")[1].split("/")[0])
+            return traces[jid]
+
+        gl_collated = ci_audit.collate_gitlab(
+            "g%2Fp", [{"id": 10}, {"id": 11}, {"id": 12}], self.pattern, trace_samples=3, glab=fake_glab
+        )
+        self.assertEqual(gl_collated["steps"]["section:restore_cache"], [20.0, 0.2, 0.2])
 
 
 class MainTests(unittest.TestCase):

@@ -65,15 +65,16 @@ def strip_code(text: str) -> str:
                 continue
             lines.append(_strip_inline_code(line))
         else:
-            stripped = line.lstrip(" \t")
-            token = stripped.rstrip(" \t")
-            if token and token[0] == fence_char and len(token) >= fence_len and set(token) == {fence_char}:
+            # CommonMark §4.5: closing fences may be indented by at most 3 spaces.
+            if re.match(r"^[ \t]{0,3}" + re.escape(fence_char) + "{" + str(fence_len) + r",}[ \t]*$", line):
                 fence_char = None
                 fence_len = 0
     return "\n".join(lines)
 
 
-def _resolve_reference(root: Path, reference: str) -> tuple[Path | None, str | None]:
+def _resolve_reference(
+    root: Path, reference: str, *, allow_md_fallback: bool = True
+) -> tuple[Path | None, str | None]:
     """Resolve a vault-local file or wikilink reference without mutating the filesystem."""
     if not reference:
         return None, "empty file reference"
@@ -93,7 +94,7 @@ def _resolve_reference(root: Path, reference: str) -> tuple[Path | None, str | N
         return None, f"unreadable file reference {reference}: {exc}"
     if not in_vault:
         return None, f"reference outside vault: {reference}"
-    if not exists and target.suffix.lower() not in (".md", ".canvas"):
+    if not exists and allow_md_fallback and target.suffix.lower() not in (".md", ".canvas"):
         try:
             md_target = Path(f"{target}.md").resolve()
             if not md_target.is_relative_to(root):
@@ -149,7 +150,7 @@ def validate_canvases(vault: Path, files: list[Path]) -> dict[str, Any]:
         counts["edges"] += len(edges)
         ids: set[str] = set()
         node_ids: set[str] = set()
-        references: list[tuple[str, bool, str]] = []
+        references: list[tuple[str, bool, bool, str]] = []
         embeds[filename] = set()
 
         for kind, items in (("node", nodes), ("edge", edges)):
@@ -197,21 +198,26 @@ def validate_canvases(vault: Path, files: list[Path]) -> dict[str, Any]:
                 if req_key is not None and not isinstance(item.get(req_key), str):
                     errors.append(f"{at}: missing string {req_key}")
                     continue
-                if node_type == "file":
-                    references.append((item["file"], True, at))
+                if node_type == "link":
+                    if not item["url"].strip():
+                        errors.append(f"{at}: empty url")
+                elif node_type == "file":
+                    references.append((item["file"], True, False, at))
                     if "subpath" in item and (
-                        not isinstance(item["subpath"], str) or not item["subpath"].startswith("#")
+                        not isinstance(item["subpath"], str)
+                        or not item["subpath"].startswith("#")
+                        or len(item["subpath"].strip()) <= 1
                     ):
                         errors.append(f"{at}: invalid subpath")
                 elif node_type == "text":
                     for match in WIKILINK_RE.finditer(strip_code(item["text"])):
-                        target_str = match[2].split("|", 1)[0].split("#", 1)[0].strip()
+                        target_str = re.split(r"\\?\|", match[2], maxsplit=1)[0].split("#", 1)[0].strip()
                         if target_str:
-                            references.append((target_str, bool(match[1]), at))
+                            references.append((target_str, bool(match[1]), True, at))
 
-        for reference, embedded, at in references:
+        for reference, embedded, allow_md_fallback, at in references:
             counts["references"] += 1
-            target, ref_err = _resolve_reference(root, reference)
+            target, ref_err = _resolve_reference(root, reference, allow_md_fallback=allow_md_fallback)
             if ref_err is not None:
                 errors.append(f"{at}: {ref_err}")
                 continue

@@ -6,24 +6,30 @@ $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'This collector requires Windows.' }
 $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 if (Test-Path -LiteralPath $outputPath) { throw 'Output directory already exists; choose a new snapshot.' }
-$ancestor = [IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($outputPath))
+$parentPath = [IO.Path]::GetDirectoryName($outputPath)
+$ancestor = if ($null -ne $parentPath) { [IO.DirectoryInfo]::new($parentPath) } else { $null }
 while ($null -ne $ancestor) {
     if ($ancestor.Exists -and ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "Output ancestor is a reparse point: $($ancestor.FullName)"
     }
     $ancestor = $ancestor.Parent
 }
-New-Item -ItemType Directory -Path $outputPath -ErrorAction Stop | Out-Null
+[IO.Directory]::CreateDirectory($outputPath) | Out-Null
+$utf8NoBom = [Text.UTF8Encoding]::new($false)
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 $elevated = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $results = [Collections.Generic.List[object]]::new()
 
+function Write-Utf8NoBom([string]$Path, [string]$Text) {
+    [IO.File]::WriteAllText($Path, $Text, $utf8NoBom)
+}
+
 function Save-Query([string]$Name, [scriptblock]$Query) {
     try {
         $data = @(& $Query)
-        ConvertTo-Json -InputObject $data -Depth 4 |
-            Set-Content -LiteralPath (Join-Path $outputPath ($Name + '.json')) -Encoding UTF8
+        $json = ConvertTo-Json -InputObject $data -Depth 4
+        Write-Utf8NoBom (Join-Path $outputPath ($Name + '.json')) ($json + "`n")
         $results.Add([ordered]@{name=$Name;status='ok';count=$data.Count})
     } catch {
         $results.Add([ordered]@{name=$Name;status='error';message=$_.Exception.Message})
@@ -76,7 +82,8 @@ if ($IncludeProtected) {
     }
 }
 $partial = @($results | Where-Object { $_.status -ne 'ok' }).Count -gt 0
-[ordered]@{started=$started;finished=(Get-Date -Format o);elevated=$elevated;protected_requested=[bool]$IncludeProtected;partial=$partial;queries=$results} |
-    ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $outputPath 'summary.json') -Encoding UTF8
+$summaryJson = [ordered]@{started=$started;finished=(Get-Date -Format o);elevated=$elevated;protected_requested=[bool]$IncludeProtected;partial=$partial;queries=$results} |
+    ConvertTo-Json -Depth 5
+Write-Utf8NoBom (Join-Path $outputPath 'summary.json') ($summaryJson + "`n")
 [ordered]@{output=$outputPath;partial=$partial;elevated=$elevated;protected_requested=[bool]$IncludeProtected} | ConvertTo-Json -Compress
 if ($partial) { exit 2 }

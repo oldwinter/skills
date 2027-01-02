@@ -306,11 +306,32 @@ class DoctorTests(LoopKitTestCase):
         config = self.read_config()
         config["loops"]["triage-github"]["enabled"] = False
         (self.repo / ".loop" / "config.json").write_text(json.dumps(config), encoding="utf-8")
+        # nightly-review still needs authenticated gh, so doctor must FAIL gh auth
+        code, out, _ = self.doctor()
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL gh auth", out)
+        self.assertIn("SKIP watcher", out)
+
+        # Disabling both GitHub-using loops downgrades gh auth to WARN
+        config["loops"]["nightly-review"]["enabled"] = False
+        (self.repo / ".loop" / "config.json").write_text(json.dumps(config), encoding="utf-8")
         code, out, _ = self.doctor()
         self.assertEqual(code, 0, out)
         self.assertIn("WARN gh auth", out)
         self.assertIn("SKIP watcher", out)
         self.assertNotIn("FAIL gh auth", out)
+
+    def test_doctor_applies_schema_defaults_for_minimal_config(self) -> None:
+        self.init()
+        (self.repo / ".loop" / "config.json").write_text(
+            json.dumps({"repo": "owner/myapp", "stateDir": str(self.state)}), encoding="utf-8"
+        )
+        code, out, _ = self.doctor()
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS lessons file", out)
+        self.assertIn("PASS rules file", out)
+        self.assertIn("PASS skill triage-github", out)
+        self.assertIn("PASS watcher", out)
 
     def test_doctor_does_not_clobber_the_rendered_page(self) -> None:
         self.init()

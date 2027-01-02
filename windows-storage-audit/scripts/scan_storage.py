@@ -13,9 +13,30 @@ import sys
 import time
 
 REPARSE = 0x400
+IS_NAME_SURROGATE_BIT = 0x20000000
+IO_REPARSE_TAG_WOF = 0x80000017
 OFFLINE_OR_RECALL = 0x1000 | 0x40000 | 0x400000
 COMPRESSED_OR_SPARSE = 0x800 | 0x200
 FIELDS = ("logical", "allocated_entries", "allocated_unique", "files", "estimated_bytes", "unknown_identity_files")
+
+
+def is_redirected_reparse(meta: object) -> bool:
+    """Return True for name-surrogate reparse points (symlinks/junctions), not WOF/CompactOS files."""
+    attrs = getattr(meta, "st_file_attributes", 0)
+    if not (attrs & REPARSE):
+        return False
+    tag = getattr(meta, "st_reparse_tag", 0)
+    if tag:
+        return bool(tag & IS_NAME_SURROGATE_BIT)
+    return True
+
+
+def format_mtime(ts: float) -> str:
+    """Format an NTFS mtime safely as timezone-aware ISO, falling back to raw epoch on out-of-range values."""
+    try:
+        return datetime.fromtimestamp(ts).astimezone().isoformat()
+    except (OSError, ValueError, OverflowError):
+        return f"epoch:{ts}"
 
 
 def reconfigure_stdio() -> None:
@@ -54,7 +75,7 @@ def checked_path(value: str, must_exist: bool) -> str:
             if part == path and must_exist:
                 raise
             continue
-        if getattr(meta, "st_file_attributes", 0) & REPARSE:
+        if is_redirected_reparse(meta):
             raise ValueError(f"Redirected path is not accepted: {part}")
     if must_exist and not os.path.isdir(io_path(str(path))):
         raise ValueError(f"Scan root is not a directory: {path}")
@@ -82,9 +103,9 @@ class WindowsAllocation:
         self.compressed.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
         self.compressed.restype = wintypes.DWORD
 
-    def read(self, path: str, attributes: int) -> int:
+    def read(self, path: str, attributes: int, reparse_tag: int = 0) -> int:
         native = io_path(path)
-        if attributes & COMPRESSED_OR_SPARSE:
+        if (attributes & COMPRESSED_OR_SPARSE) or reparse_tag == IO_REPARSE_TAG_WOF:
             high = wintypes.DWORD()
             ctypes.set_last_error(0)
             low = self.compressed(native, ctypes.byref(high))
@@ -184,7 +205,8 @@ def scan(roots: list[str], output: str, large_bytes: int) -> dict:
                 try:
                     meta = os.stat(io_path(current), follow_symlinks=False)
                     attrs = getattr(meta, "st_file_attributes", 0)
-                    if attrs & (REPARSE | OFFLINE_OR_RECALL):
+                    reparse_tag = getattr(meta, "st_reparse_tag", 0)
+                    if is_redirected_reparse(meta) or (attrs & OFFLINE_OR_RECALL):
                         counters["skipped_entries"] += 1
                         skipped.writerow([current, "reparse-or-offline", meta.st_size, attrs])
                         continue
@@ -193,7 +215,7 @@ def scan(roots: list[str], output: str, large_bytes: int) -> dict:
                         continue
                     estimated = 0
                     try:
-                        allocated = allocation.read(current, attrs)
+                        allocated = allocation.read(current, attrs, reparse_tag)
                     except OSError as error:
                         # Logical length is a labelled estimate, never a physical claim.
                         allocated = meta.st_size
@@ -209,12 +231,13 @@ def scan(roots: list[str], output: str, large_bytes: int) -> dict:
                             unique = 0
                             counters["duplicate_hardlinks"] += 1
                         seen_links.add(identity)
+                    modified_str = format_mtime(meta.st_mtime)
                     values = [meta.st_size, allocated, unique, 1, estimated if unique else 0, unknown_identity]
                     direct[:] = [a + b for a, b in zip(direct, values)]
                     counters["files"] += 1
                     if max(meta.st_size, allocated) >= large_bytes:
                         large.writerow([current, meta.st_size, allocated, unique, meta.st_nlink,
-                                        f"{meta.st_dev}:{meta.st_ino}", datetime.fromtimestamp(meta.st_mtime).isoformat(), attrs, bool(estimated)])
+                                        f"{meta.st_dev}:{meta.st_ino}", modified_str, attrs, bool(estimated)])
                 except OSError as error:
                     failure(current, "metadata", error)
     finally:
@@ -226,7 +249,8 @@ def scan(roots: list[str], output: str, large_bytes: int) -> dict:
                "roots": root_totals, "counts": counters, "before": before, "after": after,
                "method": "Metadata only; StandardInfo allocation, compressed/sparse size API, global hardlink identity dedup; reparse/offline entries excluded; estimated bytes separately labelled.",
                "limitations": "Not a volume snapshot. Root totals omit filesystem metadata, alternate streams, unreadable files and skipped entries. Hardlinks are attributed to the first enumerated entry, not necessarily reclaimable by deleting that subtree."}
-    (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    with open(io_path(str(out / "summary.json")), "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(summary, ensure_ascii=False, indent=2))
     return summary
 
 
@@ -260,7 +284,8 @@ def main() -> int:
         return 2 if summary["partial"] else 0
     except (OSError, ValueError) as error:
         if reserved:
-            (Path(output) / "fatal.json").write_text(json.dumps({"time": stamp(), "error": str(error), "partial": True}), encoding="utf-8")
+            with open(io_path(str(Path(output) / "fatal.json")), "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({"time": stamp(), "error": str(error), "partial": True}))
         print(str(error), file=sys.stderr)
         return 1
 

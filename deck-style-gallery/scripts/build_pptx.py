@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     except ModuleNotFoundError:
         print("build_pptx: python-pptx is required; install it in a venv first", file=sys.stderr)
         return 2
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         print(f"build_pptx: {exc}", file=sys.stderr)
         return 2
     print(out, len(slides), "slides")

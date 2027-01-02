@@ -22,7 +22,7 @@ from pathlib import Path
 
 UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130 Safari/537.36"}
 TAG = re.compile(
-    r'<link\b(?=[^>]*\brel=["\']stylesheet["\'])[^>]*\bhref=(["\'])(https://fonts\.googleapis\.com/css2\?[^"\']+)\1[^>]*>',
+    r'<link\b(?=[^>]*\brel=["\']stylesheet["\'])[^>]*\bhref=(["\'])(https://fonts\.googleapis\.com/css2?\?[^"\']+)\1[^>]*>',
     re.IGNORECASE,
 )
 # Match CJK families without misclassifying Latin small-caps fonts (e.g. "Cormorant SC").
@@ -114,8 +114,18 @@ def vendor_html_file(html_path: Path) -> bool:
     fonts_dir = html_path.parent / "fonts"
 
     def swap(match: re.Match[str]) -> str:
-        query = urllib.parse.urlsplit(match.group(2).replace("&amp;", "&")).query
-        fams = [v for k, v in urllib.parse.parse_qsl(query) if k == "family"]
+        raw_url = match.group(2).replace("&amp;", "&")
+        parsed = urllib.parse.urlsplit(raw_url)
+        raw_fams = [v for k, v in urllib.parse.parse_qsl(parsed.query) if k == "family"]
+        fams: list[str] = []
+        for raw_fam in raw_fams:
+            if parsed.path.rstrip("/").endswith("/css"):
+                for part in raw_fam.split("|"):
+                    base = part.split(":", 1)[0].strip()
+                    if base:
+                        fams.append(base)
+            elif raw_fam:
+                fams.append(raw_fam)
         latin = [f for f in fams if not is_cjk_family(f)]
         if not latin:
             return match.group(0)

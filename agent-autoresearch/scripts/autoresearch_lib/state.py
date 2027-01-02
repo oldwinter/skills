@@ -174,6 +174,41 @@ class Lock:
             except OSError:
                 pass
 
+    def _try_stale_takeover(self) -> bool:
+        """Serialize stale-lock eviction behind an exclusive gate file to avoid TOCTOU races."""
+        gate = self.path.parent / f"{self.path.name}.takeover"
+        try:
+            gate_fd = os.open(str(gate), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(gate_fd)
+        except FileExistsError:
+            try:
+                if (time.time() - gate.stat().st_mtime) > EMPTY_LOCK_GRACE_SECONDS:
+                    gate.unlink()
+            except OSError:
+                pass
+            return False
+        except OSError:
+            return False
+        try:
+            # Re-verify staleness inside the gate so a live winner's lock is never evicted.
+            if not self._stale():
+                return False
+            tombstone = self.path.parent / f"{self.path.name}.stale.{os.getpid()}.{time.time_ns()}"
+            try:
+                os.rename(self.path, tombstone)
+            except OSError:
+                return False
+            try:
+                tombstone.unlink()
+            except OSError:
+                pass
+            return True
+        finally:
+            try:
+                gate.unlink()
+            except OSError:
+                pass
+
     def __enter__(self) -> "Lock":
         pid_bytes = str(os.getpid()).encode("ascii")
         for _ in range(3):
@@ -183,16 +218,8 @@ class Lock:
                 return self
             except FileExistsError:
                 if self._stale():
-                    tombstone = self.path.parent / f"{self.path.name}.stale.{os.getpid()}.{time.time_ns()}"
-                    try:
-                        os.rename(self.path, tombstone)
-                    except OSError:
+                    if self._try_stale_takeover():
                         continue
-                    try:
-                        tombstone.unlink()
-                    except OSError:
-                        pass
-                    continue
                 try:
                     pid = self.path.read_text(encoding="utf-8", errors="replace").strip() or "?"
                 except OSError:

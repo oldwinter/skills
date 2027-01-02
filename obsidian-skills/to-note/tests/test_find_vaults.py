@@ -47,9 +47,21 @@ class FindVaultsTests(unittest.TestCase):
         self.assertEqual(found3, [("open", v_reg)])
 
     def test_empty_xdg_and_appdata_do_not_probe_cwd(self) -> None:
-        regs = find_vaults.registries(home=self.home, env={"XDG_CONFIG_HOME": "", "APPDATA": ""})
-        self.assertIn(self.home / ".config" / "obsidian" / "obsidian.json", regs)
-        self.assertIn(self.home / "AppData" / "Roaming" / "obsidian" / "obsidian.json", regs)
+        for val in ("", "   "):
+            regs = find_vaults.registries(home=self.home, env={"XDG_CONFIG_HOME": val, "APPDATA": val})
+            self.assertIn(self.home / ".config" / "obsidian" / "obsidian.json", regs)
+            self.assertIn(self.home / "AppData" / "Roaming" / "obsidian" / "obsidian.json", regs)
+
+    def test_top_level_symlinked_vault_is_discovered_by_fallback_search(self) -> None:
+        with tempfile.TemporaryDirectory() as external_tmp:
+            external_vault = make_vault(Path(external_tmp) / "real-vault")
+            link = self.home / "vault-link"
+            try:
+                link.symlink_to(external_vault, target_is_directory=True)
+            except OSError:
+                self.skipTest("symlinks require privilege on this platform")
+            found = find_vaults.discover_vaults(home=self.home, env={})
+            self.assertEqual(found, [("found", external_vault)])
 
     def test_cross_registry_ordering_dedup_and_malformed_resilience(self) -> None:
         v_recent = make_vault(self.home / "recent-vault")

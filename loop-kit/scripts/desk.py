@@ -34,7 +34,8 @@ EXIT_STATE = loop_common.EXIT_STATE
 
 STATUSES = ("pending", "approved", "sending", "sent", "stale", "dropped")
 HUMAN_STATUSES = ("pending", "stale")
-LOCKED_BY_PUT = ("approved", "sending", "sent")
+LOCKED_BY_PUT = ("approved", "sending", "sent", "dropped")
+LIFECYCLE_TIMESTAMPS = frozenset({"approvedAt", "claimedAt", "staleAt", "droppedAt"})
 CLAIMABLE = ("approved",)
 STALEABLE = ("approved", "sending")
 KINDS = ("issue", "pr", "social")
@@ -378,12 +379,13 @@ def cmd_put(desk: Path, args: argparse.Namespace) -> int:
                         "or draft a follow-up card with a new id."
                     )
                 # Preserve maintainer feedback note and unknown extra fields when
-                # refreshing a pending/stale card (desk.md contract).
+                # refreshing a pending/stale card (desk.md contract), without leaking
+                # desk-owned lifecycle timestamps from a previous cycle.
                 if not args.replace:
                     if not (card.get("note") or "").strip() and (existing.get("note") or "").strip():
                         card["note"] = existing["note"]
                     for key, value in existing.items():
-                        if key not in CARD_DEFAULTS and key not in card:
+                        if key not in CARD_DEFAULTS and key not in LIFECYCLE_TIMESTAMPS and key not in card:
                             card[key] = value
                 card["version"] = _safe_int(existing.get("version"), 1, minimum=1) + 1
             prior_by_path[target] = card
@@ -448,7 +450,8 @@ def cmd_approve(desk: Path, args: argparse.Namespace) -> int:
         if edited_text is not None:
             card["edited"] = edited_text
         if args.note is not None:
-            card["note"] = args.note
+            existing = (card.get("note") or "").strip()
+            card["note"] = f"{existing}\n{args.note}".strip() if existing else args.note
         card["status"] = "approved"
         card["staleReason"] = None
         card["approvedAt"] = now_iso()

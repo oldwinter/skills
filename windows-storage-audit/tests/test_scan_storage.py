@@ -80,6 +80,32 @@ class CrossPlatformScanTests(unittest.TestCase):
             self.assertIn("This scanner requires Windows", result.stderr)
             self.assertFalse(output.exists())
 
+    def test_reparse_classification_distinguishes_wof_from_name_surrogates(self):
+        wof = mock.Mock(st_file_attributes=scan_storage.REPARSE, st_reparse_tag=scan_storage.IO_REPARSE_TAG_WOF)
+        symlink = mock.Mock(st_file_attributes=scan_storage.REPARSE, st_reparse_tag=0xA000000C)
+        junction = mock.Mock(st_file_attributes=scan_storage.REPARSE, st_reparse_tag=0xA0000003)
+        untagged = mock.Mock(st_file_attributes=scan_storage.REPARSE, st_reparse_tag=0)
+        plain = mock.Mock(st_file_attributes=0, st_reparse_tag=0)
+        self.assertFalse(scan_storage.is_redirected_reparse(wof))
+        self.assertTrue(scan_storage.is_redirected_reparse(symlink))
+        self.assertTrue(scan_storage.is_redirected_reparse(junction))
+        self.assertTrue(scan_storage.is_redirected_reparse(untagged))
+        self.assertFalse(scan_storage.is_redirected_reparse(plain))
+
+    def test_format_mtime_handles_normal_and_out_of_range_timestamps(self):
+        iso = scan_storage.format_mtime(1700000000.0)
+        self.assertIn("2023-11-", iso)
+        # Out-of-range NTFS year-30000 timestamp must not raise OverflowError/ValueError
+        fallback = scan_storage.format_mtime(1e15)
+        self.assertTrue(fallback.startswith("epoch:"))
+
+    def test_collect_system_storage_ps1_writes_bom_free_utf8_and_guards_null_parent(self):
+        ps1 = (SCRIPTS_DIR / "collect_system_storage.ps1").read_text(encoding="utf-8")
+        self.assertIn("UTF8Encoding]::new($false)", ps1)
+        self.assertNotIn("Set-Content", ps1)
+        self.assertIn("[IO.Directory]::CreateDirectory", ps1)
+        self.assertIn("if ($null -ne $parentPath)", ps1)
+
 
 @unittest.skipUnless(os.name == "nt", "Windows filesystem tests")
 class ScanTests(unittest.TestCase):

@@ -548,15 +548,26 @@ def collect_checks(
     else:
         checks.append(make_check("python", "FAIL", f"{version.major}.{version.minor} is older than 3.9"))
 
-    loops = config.get("loops") if isinstance(config, dict) else {}
+    effective_config: dict | None = None
+    if isinstance(config, dict):
+        effective_config = loop_common.apply_config_defaults(config)
+        # Preserve explicitly provided empty/non-string path values so malformed configs fail doctor.
+        for key in ("lessonsPath", "rulesPath", "agentsPath"):
+            if key in config:
+                effective_config[key] = config[key]
+
+    loops = effective_config.get("loops") if isinstance(effective_config, dict) else {}
     loops = loops if isinstance(loops, dict) else {}
     triage_cfg = loops.get("triage-github")
-    github_enabled = bool(triage_cfg.get("enabled")) if isinstance(triage_cfg, dict) else False
+    nightly_cfg = loops.get("nightly-review")
+    triage_enabled = bool(triage_cfg.get("enabled")) if isinstance(triage_cfg, dict) else False
+    nightly_enabled = bool(nightly_cfg.get("enabled")) if isinstance(nightly_cfg, dict) else False
+    gh_required = triage_enabled or nightly_enabled
 
-    checks.extend(_check_gh_rows(github_enabled, runner))
-    checks.extend(_check_repo_and_state_rows(repo_root, config))
-    checks.extend(_check_repo_files_rows(repo_root, config))
-    checks.extend(_check_suite_rows(loops, github_enabled, Path(suite_root) if suite_root else SUITE_ROOT))
+    checks.extend(_check_gh_rows(gh_required, runner))
+    checks.extend(_check_repo_and_state_rows(repo_root, effective_config))
+    checks.extend(_check_repo_files_rows(repo_root, effective_config))
+    checks.extend(_check_suite_rows(loops, triage_enabled, Path(suite_root) if suite_root else SUITE_ROOT))
     return checks
 
 
