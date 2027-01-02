@@ -37,3 +37,9 @@ This log tracks systematic architectural entropy reduction waves across `oldwint
 - **Published skills**: 21 (12 model-invoked, 9 user-invoked; 21/21 contract-aligned)
 - **Automated test coverage**: **9/9 script-bearing skill suites — 240 tests** (`+26` tests vs `c77d247`'s 214) + 3 repo governance fixture suites (`test-check-readme-map`, `test-check-skill-contracts`, `test-doctor`)
 - **Architecture governance**: 9 ADRs (`ADR-001` through `ADR-009`), machine-enforced ADR-001 per-skill link confinement, 0 known HIGH/MEDIUM architectural entropy items remaining, 0 breaking external CLI or install contract changes.
+
+## Current Snapshot (Post-PR #85–#92 & Offline Skill-Lint Hardening)
+
+- **Published skills**: **31** (**21** model-invoked, **10** user-invoked; 31/31 ship validated `agents/openai.yaml`)
+- **Automated test coverage**: **13/13 script-bearing skill suites — 321 tests** (`just test-skills`) + 3 repo governance fixture suites (`just check`)
+- **Offline Skill-Lint Gate (`scripts/check-skill-contracts` + `scripts/skill_repo.py`)**: Enforces Agent Skills frontmatter key allowlist, colon+tab YAML scalar checks, required `agents/openai.yaml` with key allowlist, positive/manual trigger phrasing (English + Chinese), exact-duplicate and high-overlap auto-trigger collision checks, `SKILL.md` size ceiling, unlinked backticked local skill-asset references (ADR-001 confined), transitive orphan-asset detection, strict UTF-8 / NUL-byte / LF checks across all published text files, strict RFC 8259 `.json` + `.canvas` JSON, repo-root + skill Python syntax, expanded secret/PGP/Tailscale-ULA signatures, and committed `.env` rejection.

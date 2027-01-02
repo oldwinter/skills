@@ -44,7 +44,14 @@ def main() -> int:
                 shutil.rmtree(scratch)
             scratch.mkdir(parents=True)
 
-        def write_skill(rel_dir: str, name: str, description: str, extra: str = "") -> Path:
+        def write_skill(
+            rel_dir: str,
+            name: str,
+            description: str,
+            extra: str = "",
+            *,
+            with_openai_yaml: bool = True,
+        ) -> Path:
             d = scratch / rel_dir
             d.mkdir(parents=True, exist_ok=True)
             lines = ["---", f"name: {name}", f"description: {description}"]
@@ -53,6 +60,16 @@ def main() -> int:
             lines.extend(["---", "", f"# {name}", ""])
             p = d / "SKILL.md"
             p.write_text("\n".join(lines), encoding="utf-8")
+            if with_openai_yaml:
+                is_manual = "disable-model-invocation: true" in extra.splitlines()
+                agents_dir = d / "agents"
+                agents_dir.mkdir(parents=True, exist_ok=True)
+                (agents_dir / "openai.yaml").write_text(
+                    f'interface:\n  display_name: "{name}"\n  short_description: "Fixture skill"\n'
+                    f'  default_prompt: "Use ${name} for fixture checks."\n'
+                    f"policy:\n  allow_implicit_invocation: {'false' if is_manual else 'true'}\n",
+                    encoding="utf-8",
+                )
             return p
 
         def expect_pass(label: str) -> None:
@@ -74,7 +91,7 @@ def main() -> int:
         # Valid skill: resolvable links, skipped targets, nested fences, inline code,
         # angle-bracketed space path, balanced parens, reference-style links, portable homes
         reset()
-        p = write_skill("demo", "demo", '"A demo skill used by the contract fixtures."')
+        p = write_skill("demo", "demo", '"A demo skill. Use when running contract fixtures."')
         (scratch / "demo" / "references").mkdir()
         (scratch / "demo" / "references" / "guide.md").write_text(
             "See [back](../SKILL.md) and `inline [ignored](nope.md)`.\n", encoding="utf-8"
@@ -170,7 +187,7 @@ def main() -> int:
 
         # node_modules and hidden trees/files are pruned across public files, scripts/, and tests/
         reset()
-        write_skill("demo", "demo", '"Node modules and hidden prune test."')
+        write_skill("demo", "demo", '"Node modules test. Use when checking prune behavior."')
         (scratch / "demo" / "node_modules" / "pkg").mkdir(parents=True)
         nm_user = "fixtureuser"
         (scratch / "demo" / "node_modules" / "pkg" / "README.md").write_text(
@@ -241,10 +258,10 @@ def main() -> int:
 
         # ADR-001 allowlist: loop-triage-github -> ../loop-kit/ is permitted
         reset()
-        write_skill("loop-kit", "loop-kit", '"Loop base."')
+        write_skill("loop-kit", "loop-kit", '"Loop base."', extra="disable-model-invocation: true")
         (scratch / "loop-kit" / "references").mkdir()
         (scratch / "loop-kit" / "references" / "desk.md").write_text("ok\n", encoding="utf-8")
-        p = write_skill("loop-triage-github", "loop-triage-github", '"Loop tick."')
+        p = write_skill("loop-triage-github", "loop-triage-github", '"Loop tick."', extra="disable-model-invocation: true")
         p.write_text(
             p.read_text(encoding="utf-8") + "\nSee [desk](../loop-kit/references/desk.md).\n",
             encoding="utf-8",
@@ -335,7 +352,7 @@ def main() -> int:
         expect_fail("quoted angle bracket rejected for angle bracket, not block scalar", "angle bracket", "demo")
 
         reset()
-        write_skill("demo", "demo", '"| pipe inside quotes is valid"')
+        write_skill("demo", "demo", '"| pipe inside quotes. Use when testing pipes."')
         expect_pass("quoted string starting with pipe is not a block scalar")
 
         reset()
@@ -347,7 +364,11 @@ def main() -> int:
         expect_fail("unquoted colon", "unquoted description with", "demo")
 
         reset()
-        write_skill("demo", "demo", '"One tick of the loop: collect and act." # trailing comment')
+        write_skill("demo", "demo", "One tick:\tcollect and act.")
+        expect_fail("unquoted colon+tab", "unquoted description with", "demo")
+
+        reset()
+        write_skill("demo", "demo", '"One tick of the loop: collect and act." # trailing comment', extra="disable-model-invocation: true")
         expect_pass("quoted description with ': ' and trailing comment")
 
         reset()
@@ -390,6 +411,11 @@ def main() -> int:
         write_skill("demo", "demo", '"ok"', extra="disable_model_invocation: true")
         expect_fail("underscore typo in disable-model-invocation", "disable_model_invocation", "demo")
 
+        for typo_key in ("disabled-model-invocation", "user-invocable", "unknown-key"):
+            reset()
+            write_skill("demo", "demo", '"Use when testing."', extra=f"{typo_key}: true")
+            expect_fail(f"unknown frontmatter key {typo_key}", f"unknown frontmatter key '{typo_key}'", "demo")
+
         reset()
         write_skill("demo", "demo", '"Manual skill."', extra='disable-model-invocation: "true"')
         expect_fail("quoted disable-model-invocation rejected", "must be unquoted true", "demo")
@@ -412,23 +438,23 @@ def main() -> int:
         expect_fail("overlong skill name", "invalid skill name", long_name)
 
         reset()
-        write_skill("a", "a", '"Single-char name allowed by skills CLI."')
+        write_skill("a", "a", '"Single-char name. Use when testing short names."')
         expect_pass("single-char skill name")
 
         reset()
-        write_skill("demo", "demo", "x" * 1025)
+        write_skill("demo", "demo", "x" * 1025, extra="disable-model-invocation: true")
         expect_fail("description over 1024", "description too long", "demo")
 
         reset()
-        write_skill("demo", "demo", "y" * 1024)
+        write_skill("demo", "demo", "y" * 1024, extra="disable-model-invocation: true")
         expect_pass("exactly 1024 plain chars")
 
         reset()
-        write_skill("demo", "demo", f'"{"q" * 1024}"')
+        write_skill("demo", "demo", f'"{"q" * 1024}"', extra="disable-model-invocation: true")
         expect_pass("quoted 1024 chars")
 
         reset()
-        write_skill("demo", "demo", f'"{"w" * 1025}"')
+        write_skill("demo", "demo", f'"{"w" * 1025}"', extra="disable-model-invocation: true")
         expect_fail("quoted 1025 chars", "description too long", "demo")
 
         # Duplicate skill names across directories
@@ -480,6 +506,15 @@ def main() -> int:
         pypi_tok = "pypi-" + "AgEI" + "p" * 24
         pem_block = "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nfake\n-----END " + "OPENSSH PRIVATE KEY-----"
         enc_pem_block = "-----BEGIN " + "ENCRYPTED PRIVATE KEY-----\nfake\n-----END " + "ENCRYPTED PRIVATE KEY-----"
+        pgp_block = "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----\nfake\n-----END " + "PGP PRIVATE KEY BLOCK-----"
+        stripe_tok = "sk_" + "live_" + "A" * 24
+        linear_tok = "lin_" + "api_" + "B" * 32
+        hf_tok = "hf_" + "C" * 30
+        sg_tok = "SG." + "D" * 22 + "." + "E" * 43
+        slack_hook = "https://hooks." + "slack.com/services/T" + "1" * 8 + "/B" + "2" * 8 + "/" + "Z" * 24
+        discord_hook = "https://discord." + "com/api/webhooks/1234567890/" + "W" * 64
+        tg_tok = "123456789:AA" + "F" * 33
+        jwt_tok = "eyJ" + "a" * 12 + ".eyJ" + "b" * 12 + "." + "c" * 12
         for label, snippet in (
             ("GitHub classic PAT", f"\ntoken = {gh_tok}\n"),
             ("GitHub OAuth token", f"\ntoken = {gho_tok}\n"),
@@ -497,15 +532,24 @@ def main() -> int:
             ("PyPI token", f"\nkey = {pypi_tok}\n"),
             ("PEM private key header", f"\n{pem_block}\n"),
             ("Encrypted PEM private key header", f"\n{enc_pem_block}\n"),
+            ("PGP private key block header", f"\n{pgp_block}\n"),
+            ("Stripe live key", f"\nkey = {stripe_tok}\n"),
+            ("Linear API key", f"\nkey = {linear_tok}\n"),
+            ("HuggingFace token", f"\nkey = {hf_tok}\n"),
+            ("SendGrid API key", f"\nkey = {sg_tok}\n"),
+            ("Slack webhook URL", f"\nurl = {slack_hook}\n"),
+            ("Discord webhook URL", f"\nurl = {discord_hook}\n"),
+            ("Telegram bot token", f"\nkey = {tg_tok}\n"),
+            ("Live JWT token", f"\nauth = {jwt_tok}\n"),
         ):
             reset()
-            p = write_skill("demo", "demo", '"No secrets."')
+            p = write_skill("demo", "demo", '"No secrets. Use when checking secrets."')
             p.write_text(p.read_text(encoding="utf-8") + snippet, encoding="utf-8")
             expect_fail(label, "potential secret or private key", "demo")
 
         # Short or hyphen-prefixed non-secret sk- tokens stay allowed
         reset()
-        p = write_skill("demo", "demo", '"Allowed sk- placeholders."')
+        p = write_skill("demo", "demo", '"Allowed sk- placeholders. Use when testing."')
         p.write_text(
             p.read_text(encoding="utf-8")
             + "\nPlaceholders: sk-test, sk-your-api-key, sk-1234567890, "
@@ -514,22 +558,23 @@ def main() -> int:
         )
         expect_pass("short and hyphen-prefixed sk- placeholders stay allowed")
 
-        # Private Tailscale hostnames and numeric RFC 1918 / Tailscale CGNAT IPs are rejected,
+        # Private Tailscale hostnames, Tailscale IPv6 ULA, and numeric RFC 1918 / CGNAT IPs are rejected,
         # while masked prose, version numbers, Windows builds, public boundaries, and RFC 5737 doc IPs pass.
         for label, snippet in (
             ("Tailscale MagicDNS hostname", "\nHost is box.tail1a2b." + "ts.net.\n"),
+            ("Tailscale IPv6 ULA", "\nHost is fd7a:" + "115c:a1e0::42\n"),
             ("RFC 1918 192.168 IP", "\nLAN is http://192." + "168.1.42:8080/health\n"),
             ("RFC 1918 10.x IP", "\nHost is 10." + "0.0.5\n"),
             ("RFC 1918 172.16 IP", "\nHost is 172." + "16.8.1\n"),
             ("Tailscale CGNAT 100.64 IP", "\nTailnet is 100." + "64.12.3\n"),
         ):
             reset()
-            p = write_skill("demo", "demo", '"No private network endpoints."')
+            p = write_skill("demo", "demo", '"No private network endpoints. Use when testing."')
             p.write_text(p.read_text(encoding="utf-8") + snippet, encoding="utf-8")
             expect_fail(label, "private hostname or LAN/tailnet IP", "demo")
 
         reset()
-        p = write_skill("demo", "demo", '"Public network examples."')
+        p = write_skill("demo", "demo", '"Public network examples. Use when testing."')
         p.write_text(
             p.read_text(encoding="utf-8")
             + "\nDoc IPs: 192.0.2.1, 198.51.100.2, 203.0.113.3.\n"
@@ -562,7 +607,7 @@ def main() -> int:
             + "oldwinter" + "/general-tasks and " + "oldwinter" + "/dotfiles.\n",
             encoding="utf-8",
         )
-        p = write_skill("demo", "demo", '"Generic compound words."')
+        p = write_skill("demo", "demo", '"Generic compound words. Use when testing."')
         p.write_text(
             p.read_text(encoding="utf-8")
             + "\nManage shell dotfiles, my-general-tasks, general-tasks-guide, "
@@ -574,26 +619,28 @@ def main() -> int:
             p_ow.read_text(encoding="utf-8") + "\nSee " + "general" + "-tasks for control plane.\n",
             encoding="utf-8",
         )
-        (scratch / "oldwinter-mode" / "agents").mkdir(parents=True)
-        (scratch / "oldwinter-mode" / "agents" / "openai.yaml").write_text(
-            'interface:\n  display_name: "oldwinter-mode"\n  short_description: "Personal"\n'
-            '  default_prompt: "Use $oldwinter-mode"\npolicy:\n  allow_implicit_invocation: false\n',
-            encoding="utf-8",
-        )
         expect_pass("compound words, oldwinter-mode exception, and root AGENTS.md stay allowed")
 
-        # Published JSON files must be strict RFC 8259 UTF-8 JSON; published .sh scripts must use LF only
+        # Published JSON/.canvas files must be strict RFC 8259 UTF-8 JSON; published text files must use LF + UTF-8
         reset()
-        write_skill("demo", "demo", '"JSON and shell checks."')
+        p = write_skill("demo", "demo", '"JSON and shell checks. Use when testing files."')
+        p.write_text(
+            p.read_text(encoding="utf-8")
+            + "\nUses `references/sample.json`, `examples/map.canvas`, and `scripts/run.sh`.\n",
+            encoding="utf-8",
+        )
         (scratch / "demo" / "references").mkdir()
         sample_json = scratch / "demo" / "references" / "sample.json"
         sample_json.write_text('{"ok": true}\n', encoding="utf-8")
+        (scratch / "demo" / "examples").mkdir()
+        sample_canvas = scratch / "demo" / "examples" / "map.canvas"
+        sample_canvas.write_text('{"nodes": [], "edges": []}\n', encoding="utf-8")
         (scratch / "demo" / "scripts").mkdir()
         run_sh = scratch / "demo" / "scripts" / "run.sh"
         run_sh.write_bytes(b"#!/usr/bin/env bash\necho ok\n")
         (scratch / "demo" / "tests").mkdir()
         (scratch / "demo" / "tests" / "test_run.py").write_text("# ok\n", encoding="utf-8")
-        expect_pass("valid JSON and LF shell script")
+        expect_pass("valid JSON, canvas JSON, and LF shell script")
 
         sample_json.write_text('{"broken": }\n', encoding="utf-8")
         expect_fail("malformed published JSON", "invalid JSON", "sample.json")
@@ -610,11 +657,26 @@ def main() -> int:
         expect_fail("non-UTF-8 published JSON", "unreadable JSON file", "sample.json")
         sample_json.write_text('{"ok": true}\n', encoding="utf-8")
 
+        sample_canvas.write_text('{"nodes": [NaN]}\n', encoding="utf-8")
+        expect_fail("invalid .canvas JSON constant", "non-standard JSON constant", "map.canvas")
+        sample_canvas.write_text('{"nodes": [], "edges": []}\n', encoding="utf-8")
+
         run_sh.write_bytes(b"#!/usr/bin/env bash\r\necho crlf\r\n")
         expect_fail("CRLF in shell script", "CR/CRLF line endings in shell script", "run.sh")
 
         run_sh.write_bytes(b"#!/bin/sh\recho bad\r")
         expect_fail("bare CR in shell script", "CR/CRLF line endings in shell script", "run.sh")
+        run_sh.write_bytes(b"#!/usr/bin/env bash\necho ok\n")
+
+        # Non-UTF-8, BOM-less UTF-16LE (NUL bytes), and CRLF in non-.sh text files (closes UTF-16 secret-scan bypass)
+        p_test = scratch / "demo" / "tests" / "test_run.py"
+        p_test.write_bytes(b"# crlf\r\n")
+        expect_fail("CRLF in Python file", "CR/CRLF line endings in text file", "test_run.py")
+        p_test.write_bytes("secret = 1\n".encode("utf-16"))
+        expect_fail("UTF-16 (with BOM) Python file", "unreadable non-UTF-8 text file", "test_run.py")
+        p_test.write_bytes("secret = 1\n".encode("utf-16-le"))
+        expect_fail("BOM-less UTF-16LE Python file", "NUL bytes in text file", "test_run.py")
+        p_test.write_text("# ok\n", encoding="utf-8")
 
         # agents/openai.yaml validation
         def write_yaml(body: str) -> None:
@@ -623,13 +685,28 @@ def main() -> int:
             (d / "openai.yaml").write_text(body, encoding="utf-8")
 
         reset()
-        write_skill("demo", "demo", '"A demo skill."')
+        write_skill("demo", "demo", '"A demo skill. Use when testing openai.yaml."')
         write_yaml(
             'interface:\n  display_name: "Demo"\n  short_description: "A demo skill"\n'
             '  default_prompt: "Use $demo for fixture coverage."\n\n'
             "policy:\n  allow_implicit_invocation: true\n"
         )
         expect_pass("valid openai.yaml")
+
+        reset()
+        write_skill("demo", "demo", '"A demo skill. Use when testing."', with_openai_yaml=False)
+        expect_fail("auto skill without openai.yaml", "needs agents/openai.yaml", "demo")
+
+        reset()
+        write_skill("demo", "demo", '"A demo skill. Use when testing."')
+        write_yaml(
+            'interface:\n  display_name: "Demo"\n  short_description: "ok"\n'
+            '  default_prompt: "Use $demo"\n  bogus: "x"\n'
+            "policy:\n  allow_implicit_invocation: true\nextra_root: 1\n"
+        )
+        errs = expect_fail("unknown keys in openai.yaml", "unknown top-level key 'extra_root'", "demo")
+        if "unknown interface key 'bogus'" not in "\n".join(errs):
+            fail(f"expected unknown interface key error, got: {errs}")
 
         reset()
         write_skill("demo", "demo", '"A demo skill."')
@@ -716,21 +793,81 @@ def main() -> int:
         expect_fail("auto skill with implicit false", "invocation markers disagree", "demo")
 
         reset()
-        write_skill("demo", "demo", '"Manual skill."', extra="disable-model-invocation: true")
+        write_skill("demo", "demo", '"Manual skill."', extra="disable-model-invocation: true", with_openai_yaml=False)
         expect_fail("manual skill without openai.yaml", "needs agents/openai.yaml", "demo")
+
+        for label, desc in (
+            ("English trigger phrasing", '"Manual skill. Use when the user asks for demo."'),
+            ("English strict trigger", '"Manual skill. Use strictly for /demo."'),
+            ("Chinese trigger phrasing (当用户)", '"手动技能，当用户需要清理时执行。"'),
+            ("Chinese trigger phrasing (适用于)", '"手动技能，适用于发版检查。"'),
+        ):
+            reset()
+            write_skill("demo", "demo", desc, extra="disable-model-invocation: true")
+            expect_fail(f"manual skill with {label}", "strip trigger phrasing", "demo")
+
+        # Auto-invoked skill must carry positive trigger phrasing (negative routing alone is not enough)
+        reset()
+        write_skill("demo", "demo", '"Does work. Do NOT use for other tasks — use other instead."')
+        expect_fail("auto skill missing positive trigger", "missing positive trigger phrasing", "demo")
+
+        # Exact duplicate description and high positive-trigger overlap between auto skills
+        reset()
+        write_skill("alpha", "alpha", '"Audit Kubernetes pods and logs. Use when debugging cluster workloads."')
+        write_skill("beta", "beta", '"Audit Kubernetes pods and logs. Use when debugging cluster workloads."')
+        expect_fail("duplicate descriptions", "duplicate skill description", "alpha")
 
         reset()
         write_skill(
-            "demo",
-            "demo",
-            '"Manual skill. Use when the user asks for demo."',
-            extra="disable-model-invocation: true",
+            "alpha",
+            "alpha",
+            '"Audit Windows storage allocation, volumes, shadow storage, and WinSxS space budgets. Use when auditing Windows disk usage."',
         )
-        write_yaml(
-            'interface:\n  display_name: "Demo"\n  short_description: "Manual"\n'
-            '  default_prompt: "Use $demo"\npolicy:\n  allow_implicit_invocation: false\n'
+        write_skill(
+            "beta",
+            "beta",
+            '"Audit Windows storage allocation, volumes, shadow storage, and WinSxS space budgets. Use when checking Windows disk usage."',
         )
-        expect_fail("manual skill with trigger phrasing in description", "strip trigger phrasing", "demo")
+        expect_fail("overlapping auto triggers", "overlapping auto-invoked trigger descriptions", "alpha")
+
+        # Oversized SKILL.md ceiling
+        reset()
+        p = write_skill("demo", "demo", '"Use when testing size caps."')
+        p.write_text(p.read_text(encoding="utf-8") + ("line\n" * 360), encoding="utf-8")
+        expect_fail("oversized SKILL.md by lines", "oversized SKILL.md", "demo")
+
+        # Unlinked backticked local asset path checks (broken + cross-skill escape)
+        reset()
+        p = write_skill("demo", "demo", '"Use when checking backticked refs."')
+        p.write_text(p.read_text(encoding="utf-8") + "\nSee `references/missing.md`.\n", encoding="utf-8")
+        expect_fail("broken backticked asset path", "missing backticked asset path", "references/missing.md")
+
+        reset()
+        p_other = write_skill("other", "other", '"Use when testing sibling."')
+        p_other.write_text(p_other.read_text(encoding="utf-8") + "\nSee `references/secret.md`.\n", encoding="utf-8")
+        (scratch / "other" / "references").mkdir()
+        (scratch / "other" / "references" / "secret.md").write_text("ok\n", encoding="utf-8")
+        p = write_skill("demo", "demo", '"Use when testing backtick escape."')
+        p.write_text(p.read_text(encoding="utf-8") + "\nSee `../other/references/secret.md`.\n", encoding="utf-8")
+        expect_fail("backticked cross-skill escape", "backticked asset path escapes skill 'demo'", "secret.md")
+
+        # Unreferenced (orphan) skill asset detection (matches pre-fix commit 359d598 safe_delete.py)
+        reset()
+        write_skill("demo", "demo", '"Use when checking orphan detection."')
+        (scratch / "demo" / "scripts").mkdir()
+        (scratch / "demo" / "scripts" / "orphan.py").write_text("print('unused')\n", encoding="utf-8")
+        (scratch / "demo" / "tests").mkdir()
+        (scratch / "demo" / "tests" / "test_orphan.py").write_text("# ok\n", encoding="utf-8")
+        expect_fail("unreferenced orphan script", "unreferenced skill asset (orphan)", "orphan.py")
+
+        # Committed .env secret files are rejected while .env.example stays allowed
+        reset()
+        write_skill("demo", "demo", '"Use when checking env hygiene."')
+        (scratch / "demo" / ".env.example").write_text("API_KEY=\n", encoding="utf-8")
+        expect_pass(".env.example template stays allowed")
+        (scratch / "demo" / ".env").write_text("API_KEY=local\n", encoding="utf-8")
+        expect_fail("committed .env file", "committed .env secret file not allowed", ".env")
+        (scratch / "demo" / ".env").unlink()
 
         reset()
         write_skill("demo", "demo", '"Bad marker."', extra="disable-model-invocation: false")
@@ -738,7 +875,8 @@ def main() -> int:
 
         # Script-bearing skill (including extensionless shebang script) must ship tests/test_*.py
         reset()
-        write_skill("demo", "demo", '"Has script without tests."')
+        p = write_skill("demo", "demo", '"Has script. Use when running scripts/tool."')
+        p.write_text(p.read_text(encoding="utf-8") + "\nRun `scripts/tool`.\n", encoding="utf-8")
         (scratch / "demo" / "scripts").mkdir()
         (scratch / "demo" / "scripts" / "tool").write_text("#!/usr/bin/env python3\nprint('hi')\n", encoding="utf-8")
         expect_fail("extensionless script without tests", "missing tests/test_*.py", "demo")
@@ -746,12 +884,16 @@ def main() -> int:
         (scratch / "demo" / "tests" / "test_tool.py").write_text("# ok\n", encoding="utf-8")
         expect_pass("script with tests/test_*.py")
 
-        # Python syntax error in any shipped script or test file is caught
+        # Python syntax error in any shipped script, test file, or repo-root scripts/ is caught
         (scratch / "demo" / "scripts" / "broken.py").write_text("def oops(:\n", encoding="utf-8")
         expect_fail("syntax error in skill script", "Python syntax error", "broken.py")
         (scratch / "demo" / "scripts" / "broken.py").unlink()
         (scratch / "demo" / "tests" / "test_tool.py").write_text("if True\n    pass\n", encoding="utf-8")
         expect_fail("syntax error in skill test", "Python syntax error", "test_tool.py")
+        (scratch / "demo" / "tests" / "test_tool.py").write_text("# ok\n", encoding="utf-8")
+        (scratch / "scripts").mkdir()
+        (scratch / "scripts" / "root_broken").write_text("#!/usr/bin/env python3\ndef bad(:\n", encoding="utf-8")
+        expect_fail("syntax error in repo-root scripts/", "Python syntax error", "root_broken")
 
     print("test-check-skill-contracts: ok")
     return 0

@@ -4,7 +4,7 @@ The maintainer path: `just check` (README map, skill contracts, fixture tests) a
 
 ## Sub-features
 
-- `just check` — README map (`check-readme-map`), frontmatter/link/personal-path audit (`check-skill-contracts`), and the three pure-Python fixture suites that prove those checks and `run-skill-tests` behave.
+- `just check` — README map (`check-readme-map`), full offline skill-contract lint gate (`check-skill-contracts`: frontmatter/triggers/collisions/links/backticked assets/orphans/privacy/secrets/`.env`/UTF-8+LF/JSON+Canvas/Python syntax/mandatory script tests), and the three pure-Python fixture suites that prove those checks and `run-skill-tests` behave.
 - `just doctor` — python3, resolved `bash`, git, just, and the `CLAUDE.md` → `AGENTS.md` symlink.
 - `just check-all` — runs `check`, `doctor`, and `test-skills` together before opening a PR.
 - Individual recipes when only one gate is relevant (`just check-readme-map`, `just test-doctor`, ...).

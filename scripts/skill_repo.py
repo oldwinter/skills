@@ -10,6 +10,7 @@ Standard library only; compatible with Python >= 3.9 across POSIX and Windows.
 
 from __future__ import annotations
 
+import ast
 import importlib.machinery
 import importlib.util
 import os
@@ -28,9 +29,27 @@ REF_LINK_DEF_RE = re.compile(r"^[ \t]{0,3}\[[^\]]+\]:[ \t]*(?:<([^>\n]+)>|(\S+))
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 YAML_KEY_RE = re.compile(r"^( *)([A-Za-z0-9_-]+):(?:[ \t]+(.*))?$")
 BLOCK_SCALAR_RE = re.compile(r"^[>|][+-]?\d*[+-]?$")
+COLON_SPACE_RE = re.compile(r":[ \t]")
 DESCRIPTION_LIMIT = 1024
 YAML_INDICATORS = frozenset({"[", "{", "*", "&", "!", "%", "@", "`"})
 SKIP_DIR_NAMES = frozenset({"__pycache__", "node_modules"})
+ALLOWED_FRONTMATTER_KEYS = frozenset(
+    {
+        "name",
+        "description",
+        "disable-model-invocation",
+        "license",
+        "compatibility",
+        "metadata",
+        "allowed-tools",
+    }
+)
+ASSET_SUBDIRS = ("references", "scripts", "templates", "examples", "rules")
+BACKTICK_ASSET_RE = re.compile(
+    r"^(?:\.\./[a-z0-9-]+/)?(?:references|scripts|templates|examples|rules)/[A-Za-z0-9._/-]+$"
+)
+SAFE_ENV_TEMPLATES = frozenset({".env.example", ".env.sample", ".env.template", ".env.dist"})
+ENV_PRUNE_DIRS = frozenset({".git", ".scratch", ".venv", "venv", "node_modules", "__pycache__"})
 
 # ADR-001: Per-skill self-containment. Only the loop-* bundle shares sibling
 # relative links into ../loop-kit/; all other published skills are standalone.
@@ -214,13 +233,24 @@ def _is_block_scalar_header(val: str) -> bool:
     return bool(BLOCK_SCALAR_RE.match(first))
 
 
+def iter_env_files(repo: Path) -> Iterator[Path]:
+    """Yield committed-tree .env secret files (excluding safe example templates)."""
+    for dirpath, dirnames, filenames in os.walk(repo):
+        dirnames[:] = sorted(name for name in dirnames if name not in ENV_PRUNE_DIRS)
+        current = Path(dirpath)
+        for filename in sorted(filenames):
+            lowered = filename.lower()
+            if (lowered == ".env" or lowered.startswith(".env.")) and lowered not in SAFE_ENV_TEMPLATES:
+                yield current / filename
+
+
 def _plain_scalar_yaml_error(val: str) -> str | None:
     """Return an error reason if an unquoted YAML scalar contains syntax hazards."""
     if not val:
         return None
     if _is_block_scalar_header(val):
         return "block scalar not allowed"
-    if ": " in val or val.endswith(":"):
+    if COLON_SPACE_RE.search(val) or val.endswith(":"):
         return "unquoted ': ' in scalar"
     if val[0] in YAML_INDICATORS:
         return f"unquoted scalar starts with YAML indicator '{val[0]}'"
@@ -307,8 +337,8 @@ def parse_skill_frontmatter(content: str, skill_dir_name: str, rel: Path) -> Fro
             res.errors.append(f"missing description: {rel_posix}")
         elif not quoted and _is_block_scalar_header(desc_val):
             res.errors.append(f"block-scalar description: {rel_posix}")
-        elif not quoted and (": " in desc_val or desc_val.endswith(":")):
-            # Plain YAML scalars with ': ' parse as nested mappings and cause
+        elif not quoted and (COLON_SPACE_RE.search(desc_val) or desc_val.endswith(":")):
+            # Plain YAML scalars with ': ' or ':\t' parse as nested mappings and cause
             # the skills installer CLI to skip the skill silently.
             res.errors.append(f"unquoted description with ': ' (invalid YAML, skipped by installers): {rel_posix}")
         elif not quoted and (
@@ -335,10 +365,14 @@ def parse_skill_frontmatter(content: str, skill_dir_name: str, rel: Path) -> Fro
     else:
         res.manual = False
 
-    # Validate any extra frontmatter keys so broken YAML elsewhere cannot hide
+    # Validate extra frontmatter keys against the Agent Skills allowlist so typos
+    # (e.g. disabled-model-invocation, user-invocable) cannot silently disable rules.
     known_keys = {"name", "description", "disable-model-invocation", "disable_model_invocation"}
     for key, raw_val in fields.items():
         if key in known_keys:
+            continue
+        if key not in ALLOWED_FRONTMATTER_KEYS:
+            res.errors.append(f"unknown frontmatter key '{key}': {rel_posix}")
             continue
         val, quoted, err = parse_yaml_scalar(raw_val)
         if err is not None:
@@ -493,6 +527,32 @@ def strip_markdown_fences(content: str) -> str:
 def extract_markdown_prose(content: str) -> str:
     """Return Markdown text minus fenced code blocks and inline code spans."""
     return "\n".join(_strip_inline_code(line) for line in strip_markdown_fences(content).splitlines())
+
+
+def iter_inline_code_spans(content: str) -> Iterator[str]:
+    """Yield inline code span contents outside fenced code blocks."""
+    for line in strip_markdown_fences(content).splitlines():
+        i = 0
+        n = len(line)
+        while i < n:
+            if line[i] != "`":
+                i += 1
+                continue
+            j = i
+            while j < n and line[j] == "`":
+                j += 1
+            ticks = line[i:j]
+            close = line.find(ticks, j)
+            while close != -1 and (
+                (close > 0 and line[close - 1] == "`")
+                or (close + len(ticks) < n and line[close + len(ticks)] == "`")
+            ):
+                close = line.find(ticks, close + len(ticks))
+            if close == -1:
+                i = j
+            else:
+                yield line[j:close]
+                i = close + len(ticks)
 
 
 def _parse_inline_destination(text: str, pos: int) -> tuple[str | None, int]:
@@ -715,3 +775,139 @@ def check_markdown_links(
         if not path_exists_case_sensitive(resolved_repo, candidate):
             errors.append(f"missing relative link: {rel}: {raw_target}")
     return errors
+
+
+def check_backticked_skill_paths(
+    md_path: Path,
+    repo: Path,
+    content: str,
+    *,
+    owning_skill: Path,
+    allowed_external_dirs: tuple[Path, ...] = (),
+) -> list[str]:
+    """Validate unlinked backticked local asset paths inside a published skill's Markdown."""
+    errors: list[str] = []
+    rel = md_path.relative_to(repo).as_posix()
+    resolved_repo = repo.resolve()
+    resolved_owner = owning_skill.resolve()
+    resolved_allowed = tuple(p.resolve() for p in allowed_external_dirs)
+    seen: set[str] = set()
+
+    for span in iter_inline_code_spans(content):
+        for raw_token in span.split():
+            token = raw_token.lstrip("([{'\"").rstrip(".,;:()[]{}'\"")
+            if not token or token in seen or token.endswith("/"):
+                continue
+            if any(ch in token for ch in "<>*{}$"):
+                continue
+            if not BACKTICK_ASSET_RE.match(token):
+                continue
+            seen.add(token)
+
+            candidate = (resolved_repo / md_path.relative_to(repo)).parent / token
+            if (
+                not token.startswith("../")
+                and md_path.parent.resolve() != resolved_owner
+                and not path_exists_case_sensitive(resolved_repo, candidate)
+            ):
+                skill_root_candidate = resolved_owner / token
+                if path_exists_case_sensitive(resolved_repo, skill_root_candidate):
+                    candidate = skill_root_candidate
+
+            try:
+                resolved_candidate = candidate.resolve()
+            except OSError:
+                errors.append(f"missing backticked asset path: {rel}: `{token}`")
+                continue
+            try:
+                resolved_candidate.relative_to(resolved_repo)
+            except ValueError:
+                errors.append(f"backticked asset path escapes repo: {rel}: `{token}`")
+                continue
+
+            in_bounds = False
+            for allowed_root in (resolved_owner, *resolved_allowed):
+                try:
+                    resolved_candidate.relative_to(allowed_root)
+                    in_bounds = True
+                    break
+                except ValueError:
+                    continue
+            if not in_bounds:
+                errors.append(
+                    f"backticked asset path escapes skill '{owning_skill.name}' (breaks standalone install): {rel}: `{token}`"
+                )
+                continue
+            if not path_exists_case_sensitive(resolved_repo, candidate):
+                errors.append(f"missing backticked asset path: {rel}: `{token}`")
+    return errors
+
+
+def _python_imported_names(text: str) -> set[str]:
+    names: set[str] = set()
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return names
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                names.update(alias.name.split("."))
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                names.update(node.module.split("."))
+            for alias in node.names:
+                names.add(alias.name)
+    return names
+
+
+def find_orphan_skill_assets(
+    skill_dir: Path,
+    repo: Path,
+    *,
+    consumer_skills: tuple[Path, ...] = (),
+) -> list[str]:
+    """Return error strings for shipped skill assets unreachable from SKILL.md (or allowlisted consumers)."""
+    assets: list[Path] = []
+    for sub in ASSET_SUBDIRS:
+        sub_dir = skill_dir / sub
+        if sub_dir.is_dir():
+            for path in iter_public_files(sub_dir):
+                if path.name == "__init__.py":
+                    continue
+                assets.append(path)
+    if not assets:
+        return []
+
+    queue: list[Path] = [skill_dir / "SKILL.md"]
+    for consumer in consumer_skills:
+        for path in iter_public_files(consumer):
+            if "tests" not in path.relative_to(consumer).parts:
+                queue.append(path)
+
+    visited: set[Path] = set()
+    reached: set[Path] = set()
+    while queue:
+        current = queue.pop()
+        if current in visited or not current.is_file():
+            continue
+        visited.add(current)
+        text = read_utf8_optional(current)
+        if text is None:
+            continue
+        imported = _python_imported_names(text) if current.suffix.lower() == ".py" else set()
+        for asset in assets:
+            if asset in reached:
+                continue
+            rel_skill = asset.relative_to(skill_dir).as_posix()
+            if rel_skill in text or asset.name in text or (
+                asset.suffix.lower() == ".py" and asset.stem in imported
+            ):
+                reached.add(asset)
+                queue.append(asset)
+
+    return [
+        f"unreferenced skill asset (orphan): {asset.relative_to(repo).as_posix()}"
+        for asset in sorted(assets)
+        if asset not in reached
+    ]
