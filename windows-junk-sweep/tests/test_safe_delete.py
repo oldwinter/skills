@@ -35,7 +35,16 @@ class SafeDeleteGuardTests(unittest.TestCase):
         self.assertEqual(safe_delete.depth("/tmp/work"), 3)
 
     def test_refuses_drive_roots_and_critical_windows_roots(self):
-        for raw in ("C:\\", "C:/", "\\\\?\\C:\\", "C:\\temp\\..", "D:\\", "\\\\server\\share", "/"):
+        for raw in (
+            "C:\\",
+            "C:/",
+            "\\\\?\\C:\\",
+            "C:\\temp\\..",
+            "D:\\",
+            "\\\\server\\share",
+            "//server/share",
+            "/",
+        ):
             reason = safe_delete.refuse_reason(raw)
             self.assertIsNotNone(reason, f"expected refusal for {raw!r}")
             self.assertTrue(reason.startswith("refused: drive root"), f"{raw!r} -> {reason!r}")
@@ -43,6 +52,8 @@ class SafeDeleteGuardTests(unittest.TestCase):
         for raw in (
             "C:\\Windows",
             "c:\\windows\\",
+            "\\\\.\\C:\\Windows",
+            "\\??\\C:\\Windows",
             "C:\\Program Files",
             "C:\\Program Files (x86)",
             "C:\\ProgramData",
@@ -50,6 +61,8 @@ class SafeDeleteGuardTests(unittest.TestCase):
         ):
             reason = safe_delete.refuse_reason(raw)
             self.assertEqual(reason, "refused: critical root", f"{raw!r} -> {reason!r}")
+
+        self.assertEqual(safe_delete.refuse_reason("\\\\.\\PhysicalDrive0"), "refused: device path")
 
     def test_refuses_shallow_relative_empty_and_placeholder_paths(self):
         for raw in ("/tmp", "/var", "/etc", "/Users", "/home"):
@@ -304,7 +317,75 @@ class SafeDeleteExecutionTests(unittest.TestCase):
         row = receipt["rows"][0]
         self.assertEqual(row["outcome"], "partial")
         self.assertEqual(row["removed_bytes"], 512)
+        self.assertGreaterEqual(row["locked"], 1)
         self.assertTrue(target.exists())
+
+    def test_refuses_target_behind_ancestor_symlink_or_junction(self):
+        protected = self.base / "protected-real"
+        (protected / "sub").mkdir(parents=True)
+        sentinel = protected / "sub" / "secret.bin"
+        sentinel.write_bytes(b"keep-me")
+
+        link_dir = self.base / "ancestor-link"
+        if not self.make_dir_link(link_dir, protected):
+            self.skipTest("Symlink/junction creation unavailable")
+
+        def _cleanup_link() -> None:
+            if not os.path.lexists(str(link_dir)):
+                return
+            try:
+                safe_delete._unlink_reparse(str(link_dir))
+            except OSError:
+                pass
+
+        self.addCleanup(_cleanup_link)
+
+        via_link = link_dir / "sub"
+        result, receipt = self.run_cli([{"path": str(via_link), "note": "must be refused"}])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(receipt["rows"][0]["outcome"], "refused: ancestor is symlink or reparse point")
+        self.assertTrue(sentinel.exists())
+
+    def test_validates_receipt_path_before_deleting_and_refuses_overwrite_without_force(self):
+        target = self.base / "do-not-delete-yet"
+        target.mkdir()
+        (target / "keep.txt").write_text("safe", encoding="utf-8")
+
+        missing_parent_receipt = self.base / "no-such-dir" / "receipt.json"
+        with self.assertRaises(FileNotFoundError):
+            safe_delete.process_manifest([{"path": str(target), "note": "x"}], str(missing_parent_receipt))
+        self.assertTrue((target / "keep.txt").exists())
+
+        existing_receipt = self.base / "existing-receipt.json"
+        existing_receipt.write_text('{"old": true}\n', encoding="utf-8")
+        with self.assertRaises(FileExistsError):
+            safe_delete.process_manifest([{"path": str(target), "note": "x"}], str(existing_receipt))
+        self.assertTrue((target / "keep.txt").exists())
+        self.assertEqual(existing_receipt.read_text(encoding="utf-8"), '{"old": true}\n')
+
+        receipt = safe_delete.process_manifest(
+            [{"path": str(target), "note": "x"}], str(existing_receipt), overwrite=True
+        )
+        self.assertEqual(receipt["rows"][0]["outcome"], "removed")
+        self.assertFalse(target.exists())
+
+    def test_removes_readonly_directory_tree_and_handles_wof_reparse_stat(self):
+        ro_dir = self.base / "ro-dir"
+        (ro_dir / "sub").mkdir(parents=True)
+        (ro_dir / "sub" / "f.tmp").write_bytes(b"abc")
+        os.chmod(ro_dir / "sub", stat.S_IREAD | stat.S_IEXEC)
+        os.chmod(ro_dir, stat.S_IREAD | stat.S_IEXEC)
+
+        result, receipt = self.run_cli([{"path": str(ro_dir), "note": "readonly dir"}])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(receipt["rows"][0]["outcome"], "removed")
+        self.assertFalse(ro_dir.exists())
+
+        # Non-surrogate WOF reparse tag (0x80000017) is not treated as a symlink/junction
+        fake_wof = mock.Mock(st_mode=stat.S_IFREG | 0o644, st_file_attributes=safe_delete.REPARSE, st_reparse_tag=0x80000017)
+        fake_junction = mock.Mock(st_mode=stat.S_IFDIR | 0o755, st_file_attributes=safe_delete.REPARSE, st_reparse_tag=0xA0000003)
+        self.assertFalse(safe_delete._is_reparse_stat(fake_wof))
+        self.assertTrue(safe_delete._is_reparse_stat(fake_junction))
 
 
 if __name__ == "__main__":

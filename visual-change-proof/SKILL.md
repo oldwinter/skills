@@ -32,7 +32,7 @@ Write down the concrete visual checklist before changing code:
 ### 2. Capture the Baseline (`before`)
 
 Capture the unmodified baseline through a repeatable, deterministic walkthrough using the same test data/fixtures you will reuse after editing:
-- Prefer capturing `before` **before** editing code. If code is already edited (and working tree is clean/committed), capture `before` from the target base commit (e.g., temporary detached checkout or isolated worktree), then immediately restore the working branch (`trap 'git checkout <branch>' EXIT`).
+- Prefer capturing `before` **before** editing code. If code is already edited (and working tree is clean/committed), capture `before` from the target base commit via an isolated worktree (remove with `git worktree remove <dir>` afterward) or temporary detached checkout (`trap 'git checkout <branch>' EXIT`).
 - Record video (`desktop` + `mobile` when applicable) and save matched screenshots for each key state in a directory **outside** the Git working tree (e.g., conversation artifact/scratch directory or `/tmp/<task>-evidence/`).
 - Realistic interaction checks during recording:
   - Move the pointer away after clicking buttons/tabs (`page.mouse.move(...)`) to catch sticky `:focus` / `focus-within` tooltips.
@@ -48,25 +48,25 @@ Capture the unmodified baseline through a repeatable, deterministic walkthrough 
 
 ### 4. Compose Side-by-Side Comparison Media
 
-Use the bundled helper [`scripts/compose-comparison.sh`](./scripts/compose-comparison.sh) (requires `ffmpeg` / `ffprobe`) to produce universally playable H.264 `.mp4` videos and side-by-side **BEFORE | AFTER** comparisons:
+Use the bundled helper [`scripts/compose-comparison.sh`](./scripts/compose-comparison.sh) from `<skill-dir>` (requires `ffmpeg` / `ffprobe`) to produce universally playable H.264 `.mp4` videos and side-by-side **BEFORE | AFTER** comparisons:
 
 ```bash
 # Convert individual raw recordings to universally playable H.264 MP4
-scripts/compose-comparison.sh mp4 <before.webm> <out-dir>/before-desktop.mp4
-scripts/compose-comparison.sh mp4 <after.webm> <out-dir>/after-desktop.mp4
+<skill-dir>/scripts/compose-comparison.sh mp4 <before.webm> <out-dir>/before-desktop.mp4
+<skill-dir>/scripts/compose-comparison.sh mp4 <after.webm> <out-dir>/after-desktop.mp4
 
 # Side-by-side comparison video
-scripts/compose-comparison.sh video \
+<skill-dir>/scripts/compose-comparison.sh video \
   <before.webm> <after.webm> <out-dir>/comparison-desktop.mp4 \
   960 "BEFORE (base)" "AFTER (fix)"
 
 # Side-by-side comparison screenshot panel
-scripts/compose-comparison.sh image \
+<skill-dir>/scripts/compose-comparison.sh image \
   <before.png> <after.png> <out-dir>/panel-01.png \
   960 "BEFORE (base)" "AFTER (fix)"
 
 # Verify every video decodes cleanly and report dimensions/duration
-scripts/compose-comparison.sh verify <out-dir>/*.mp4
+<skill-dir>/scripts/compose-comparison.sh verify <out-dir>/*.mp4
 ```
 
 Keep raw `before-*.mp4` and `after-*.mp4` alongside `comparison-*.mp4` so reviewers can inspect full-resolution frames as well as synchronized side-by-side motion.

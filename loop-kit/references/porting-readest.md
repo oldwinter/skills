@@ -28,7 +28,7 @@ skill text.
 | A specific browser tool and a specific cheap model | Any browser tool and any cheap model. The portable part is the *filter-first* pattern: collect raw items to a file, have the cheap model keep only what matters, and act only on items whose id, URL and text match the collected file. |
 | Claude Code's `/loop` and its monitor tool | A harness table: Claude Code, DSH (`schedule_create` and background jobs), cron, systemd, Windows Task Scheduler. See [harnesses.md](harnesses.md). |
 | Skills as `.claude/skills/*` inside one application directory | Four installable skills in a skills repository, each with `SKILL.md` frontmatter and an `agents/openai.yaml`. |
-| A `user_invocable: true` frontmatter key | `disable-model-invocation: true` in `SKILL.md` paired with `policy.allow_implicit_invocation: false` in `agents/openai.yaml`, enforced by `scripts/check-skill-contracts`. |
+| A `user_invocable: true` frontmatter key | `disable-model-invocation: true` in `SKILL.md` paired with `policy.allow_implicit_invocation: false` in `agents/openai.yaml`, enforced by the repository's contract checker. |
 
 ## What we deliberately changed, and why
 

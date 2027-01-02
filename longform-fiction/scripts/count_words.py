@@ -17,7 +17,9 @@ import sys
 from pathlib import Path
 
 CJK = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323af]")
-LATIN = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ0-9]+(?:['\u2019-][A-Za-zÀ-ÖØ-öø-ÿ0-9]+)*")
+LATIN = re.compile(
+    r"[A-Za-zÀ-ÖØ-öø-ÿ\u0100-\u024f0-9]+(?:['\u2019-][A-Za-zÀ-ÖØ-öø-ÿ\u0100-\u024f0-9]+)*"
+)
 SUFFIXES = frozenset({".md", ".markdown", ".txt"})
 SKIP_DIRS = frozenset({"node_modules", ".git", "__pycache__"})
 DEFAULT_DIR_EXCLUDES = frozenset({"bible.md", "chapter-contracts.md"})
@@ -40,10 +42,21 @@ def _is_excluded(path: Path, root: Path | None, excludes: frozenset[str]) -> boo
         return False
     if path.name in excludes:
         return True
+    as_posix = posixpath.normpath(path.as_posix())
+    if as_posix in excludes:
+        return True
     if root is not None:
         try:
-            if path.relative_to(root).as_posix() in excludes:
+            rel = path.relative_to(root)
+            rel_posix = rel.as_posix()
+            if rel_posix in excludes:
                 return True
+            if any(part in excludes for part in rel.parts[:-1]):
+                return True
+            for parent in rel.parents:
+                p_str = parent.as_posix()
+                if p_str != "." and p_str in excludes:
+                    return True
         except ValueError:
             pass
     return False

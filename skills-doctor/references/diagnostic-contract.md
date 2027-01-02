@@ -36,7 +36,7 @@ skill documents. It does not import third-party packages, inspect credential
 files, source environment files, query remote endpoints, or run skill examples.
 
 Live mode requires explicitly named skills and probe families. Commands are
-hardcoded in the bundled `scripts/skills_doctor/probes.py`; the catalog cannot supply an
+hardcoded in the bundled `<installed-skill>/scripts/skills_doctor/probes.py`; the catalog cannot supply an
 executable command. Each command has a 1-30 second timeout, no input prompt, a
 bounded retained response, and a per-run cache. Raw responses use private,
 automatically removed temporary files and are never printed, even on errors.
@@ -47,7 +47,7 @@ automatically removed temporary files and are never printed, even on errors.
 | GitLab | Repository/API host match, active identity; admin settings read plus active PAT `api` scope for user administration | Alternative SSH/Rails path; non-PAT write scopes; individual project access for generic read workflows |
 | GitHub | Active owner membership in the selected organization plus classic token organization-write scope | Fine-grained token member-write permission when scopes are not exposed; invitation acceptance |
 | AWS | Explicit profile and expected account match | Every action-specific IAM permission, SCP, boundary and billing-account entitlement |
-| Kubernetes | Explicit context/namespace and `auth can-i` for the displayed actions | Other verbs/resources, admission policy, runtime health, and execution approval |
+| Kubernetes | Explicit context/namespace and `auth can-i` for the displayed actions (`kube-read`: `get pods`, `list deployments.apps`, `get pods --subresource=log`; `kube-write`: `patch deployments.apps`, `create configmaps`, `patch configmaps`) | Other verbs/resources, admission policy, runtime health, and execution approval |
 
 AWS profile selection removes ambient access-key variables from the child
 process so another account cannot silently override the requested profile.

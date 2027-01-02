@@ -20,6 +20,7 @@ import sys
 import time
 
 REPARSE = 0x400
+IS_NAME_SURROGATE_BIT = 0x20000000
 FILE_ATTRIBUTE_DIRECTORY = 0x10
 MIN_COMPONENTS = 2
 
@@ -53,7 +54,7 @@ def reconfigure_stdio() -> None:
 def _strip_extended_prefix(p: str) -> str:
     if p.startswith("\\\\?\\UNC\\") or p.startswith("\\\\?\\unc\\"):
         return "\\\\" + p[8:]
-    if p.startswith("\\\\?\\"):
+    if p.startswith("\\\\?\\") or p.startswith("\\\\.\\") or p.startswith("\\??\\"):
         return p[4:]
     return p
 
@@ -70,13 +71,45 @@ def io(p: str) -> str:
     return "\\\\?\\" + abs_path
 
 
+def _is_reparse_stat(st: os.stat_result) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0)
+    if not (attrs & REPARSE):
+        return False
+    tag = getattr(st, "st_reparse_tag", 0)
+    # Only treat name-surrogate reparse points (symlinks, mount points / junctions) as links;
+    # non-surrogate reparse points such as WOF-compressed regular files are regular files.
+    if tag:
+        return bool(tag & IS_NAME_SURROGATE_BIT)
+    return True
+
+
 def is_reparse(p: str) -> bool:
-    """Return True if path is a symlink or Windows reparse point / junction."""
+    """Return True if path is a symlink or Windows name-surrogate reparse point / junction."""
     try:
         st = os.lstat(io(p))
     except OSError:
         return False
-    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & REPARSE)
+    return _is_reparse_stat(st)
+
+
+def _has_reparse_ancestor(p: str) -> bool:
+    """Return True if any existing strict ancestor directory of p is a symlink or junction."""
+    cur = os.path.dirname(os.path.abspath(p))
+    while cur:
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        # On POSIX (especially macOS), top-level OS roots like /var -> /private/var,
+        # /tmp -> /private/tmp, and /home are system compatibility symlinks; skip depth-1
+        # roots here (realpath checks still enforce lexical guards on the resolved target).
+        if os.name != "nt" and parent == "/":
+            break
+        if is_reparse(cur):
+            return True
+        cur = parent
+    return False
 
 
 def _unlink_reparse(p: str) -> None:
@@ -148,11 +181,19 @@ def _windows_profile_roots() -> set[str]:
     return roots
 
 
-def refuse_reason(p: object) -> str | None:
-    """Return a refusal reason string if path is unsafe to delete, or None if allowed."""
+def _refuse_lexical(p: object) -> str | None:
+    """Lexical path-guard check (independent of live filesystem symlink resolution)."""
     if not isinstance(p, str) or not p.strip():
         return "refused: empty path"
-    body = _strip_extended_prefix(p.strip())
+    raw = p.strip()
+    if raw.startswith("//") and not raw.startswith("///"):
+        # Forward-slash UNC path such as //server/share (Windows resolves to \\server\share)
+        raw = "\\\\" + raw[2:].replace("/", "\\")
+    if raw.startswith("\\\\.\\") or raw.startswith("\\??\\"):
+        stripped_dev = _strip_extended_prefix(raw)
+        if not WIN_ABS_DRIVE_RE.match(stripped_dev):
+            return "refused: device path"
+    body = _strip_extended_prefix(raw)
     if "<" in body or ">" in body:
         return "refused: placeholder path"
 
@@ -190,15 +231,36 @@ def refuse_reason(p: object) -> str | None:
         profiles = _posix_profile_roots()
         if norm in profiles:
             return "refused: user profile root"
-        if os.name != "nt":
-            try:
-                if os.path.realpath(norm) in profiles:
-                    return "refused: user profile root"
-            except OSError:
-                pass
         return None
 
     return "refused: relative path"
+
+
+def refuse_reason(p: object) -> str | None:
+    """Return a refusal reason string if path is unsafe to delete, or None if allowed."""
+    lexical = _refuse_lexical(p)
+    if lexical is not None:
+        return lexical
+    assert isinstance(p, str)
+    raw = p.strip()
+    is_local_style = (
+        os.name == "nt" and (WIN_ABS_DRIVE_RE.match(_strip_extended_prefix(raw)) or raw.startswith("\\\\"))
+    ) or (os.name != "nt" and raw.startswith("/"))
+    if is_local_style:
+        if _has_reparse_ancestor(raw):
+            return "refused: ancestor is symlink or reparse point"
+        # Do not resolve a leaf symlink/junction itself — deleting a top-level link is allowed
+        # because nuke() unlinks only the link itself without touching its target.
+        if not is_reparse(raw):
+            try:
+                real = os.path.realpath(raw)
+            except OSError:
+                real = ""
+            if real:
+                real_reason = _refuse_lexical(real)
+                if real_reason is not None:
+                    return real_reason
+    return None
 
 
 def size(p: str) -> tuple[int, int]:
@@ -207,7 +269,7 @@ def size(p: str) -> tuple[int, int]:
         st = os.lstat(io(p))
     except OSError:
         return 0, 0
-    if stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & REPARSE):
+    if _is_reparse_stat(st):
         return 0, 0
     if not stat.S_ISDIR(st.st_mode):
         return st.st_size, 1
@@ -247,6 +309,13 @@ def _unlink_file(path: str, st: dict[str, int]) -> None:
             st["locked"] += 1
 
 
+def _chmod_dir_writable(native: str) -> None:
+    try:
+        os.chmod(native, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+    except OSError:
+        pass
+
+
 def nuke(p: str, st: dict[str, int]) -> None:
     """Recursively delete p bottom-up without descending into symlinks or junctions."""
     if is_reparse(p):
@@ -254,20 +323,30 @@ def nuke(p: str, st: dict[str, int]) -> None:
             _unlink_reparse(p)
             st["junctions"] += 1
         except OSError:
-            pass
+            st["locked"] += 1
         return
+    native = io(p)
     try:
-        meta = os.lstat(io(p))
+        meta = os.lstat(native)
     except OSError:
         return
     if not stat.S_ISDIR(meta.st_mode):
         _unlink_file(p, st)
         return
     try:
-        with os.scandir(io(p)) as it:
+        with os.scandir(native) as it:
             entries = list(it)
     except OSError:
-        return
+        _chmod_dir_writable(native)
+        try:
+            with os.scandir(native) as it:
+                entries = list(it)
+        except OSError:
+            st["locked"] += 1
+            return
+    if entries:
+        _chmod_dir_writable(native)
+    locked_before = st["locked"]
     for e in entries:
         cp = e.path
         try:
@@ -276,19 +355,27 @@ def nuke(p: str, st: dict[str, int]) -> None:
                     _unlink_reparse(cp)
                     st["junctions"] += 1
                 except OSError:
-                    pass
+                    st["locked"] += 1
             elif e.is_dir(follow_symlinks=False):
                 nuke(cp, st)
             else:
                 _unlink_file(cp, st)
         except OSError:
-            pass
+            st["locked"] += 1
     # Remove this directory after its children, so the tree collapses bottom-up.
     try:
-        os.rmdir(io(p))
+        os.rmdir(native)
         st["dirs"] = st.get("dirs", 0) + 1
     except OSError:
-        pass
+        _chmod_dir_writable(native)
+        try:
+            os.rmdir(native)
+            st["dirs"] = st.get("dirs", 0) + 1
+        except OSError:
+            # Count directory rmdir denial only when children weren't already locked
+            # (otherwise ENOTEMPTY is just the consequence of the locked child).
+            if st["locked"] == locked_before:
+                st["locked"] += 1
 
 
 def _nearest_existing_dir(path: str) -> str:
@@ -330,7 +417,17 @@ def _usage_anchor(manifest: list[dict], out_path: str) -> str:
     return _nearest_existing_dir(os.path.dirname(os.path.abspath(out_path)))
 
 
-def process_manifest(manifest: list[dict], out_path: str) -> dict:
+def _validate_receipt_path(out_path: str, *, overwrite: bool = False) -> None:
+    abs_out = os.path.abspath(out_path)
+    parent = os.path.dirname(abs_out)
+    if not parent or not os.path.isdir(parent):
+        raise FileNotFoundError(f"Receipt parent directory does not exist: {parent}")
+    if not overwrite and os.path.lexists(abs_out):
+        raise FileExistsError(f"Receipt already exists (pass --force to overwrite): {out_path}")
+
+
+def process_manifest(manifest: list[dict], out_path: str, *, overwrite: bool = False) -> dict:
+    _validate_receipt_path(out_path, overwrite=overwrite)
     anchor = _usage_anchor(manifest, out_path)
     before = shutil.disk_usage(anchor).free
     rows: list[dict] = []
@@ -341,11 +438,13 @@ def process_manifest(manifest: list[dict], out_path: str) -> dict:
         if not isinstance(item, dict) or "path" not in item:
             rows.append({"item": item, "outcome": "refused: malformed entry"})
             continue
-        p = item["path"]
-        reason = refuse_reason(p)
+        raw_p = item["path"]
+        reason = refuse_reason(raw_p)
         if reason is not None:
             rows.append({**item, "outcome": reason})
             continue
+        assert isinstance(raw_p, str)
+        p = raw_p.strip()
         if not os.path.lexists(io(p)):
             rows.append({**item, "outcome": "missing"})
             continue
@@ -393,6 +492,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("manifest", help="Path to manifest JSON array of {path, note} objects")
     parser.add_argument("receipt", help="Path to write receipt JSON output")
+    parser.add_argument("--force", action="store_true", help="Overwrite an existing receipt file")
     args = parser.parse_args(argv)
 
     with open(args.manifest, encoding="utf-8") as fh:
@@ -400,7 +500,7 @@ def main(argv: list[str] | None = None) -> int:
     if not isinstance(manifest, list):
         raise ValueError("Manifest JSON must be a list of objects.")
 
-    receipt = process_manifest(manifest, args.receipt)
+    receipt = process_manifest(manifest, args.receipt, overwrite=args.force)
     summary = {
         k: receipt[k]
         for k in ("elapsed_s", "targets", "removed_gib", "free_delta_gib", "locked_files")

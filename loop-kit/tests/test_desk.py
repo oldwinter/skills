@@ -223,6 +223,37 @@ class HumanGateTests(DeskTestCase):
         self.assertEqual(code, 3)
         self.assertEqual(self.read("123")["status"], "sending")
 
+    def test_put_refuses_to_resurrect_a_dropped_card_without_replace(self) -> None:
+        self.put(card("123"))
+        self.desk_args("drop", "123", "--reason", "won't reply")
+        code, _, err = self.put(card("123", draft="resurrected"))
+        self.assertEqual(code, 3)
+        self.assertIn("dropped", err)
+        self.assertEqual(self.read("123")["status"], "dropped")
+
+        # --replace still overrides explicitly
+        code, _, err = self._put_replace(card("123", draft="forced"))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.read("123")["status"], "pending")
+
+    def test_put_refresh_drops_prior_lifecycle_timestamps_and_approve_appends_note(self) -> None:
+        self.put(card("123", customMeta="keep"))
+        self.desk_args("note", "123", "first note")
+        self.desk_args("approve", "123", "--note", "second note")
+        self.assertEqual(self.read("123")["note"], "first note\nsecond note")
+        self.desk_args("stale", "123", "--reason", "thread moved")
+        self.assertIn("approvedAt", self.read("123"))
+        self.assertIn("staleAt", self.read("123"))
+
+        code, _, err = self.put(card("123", draft="refreshed"))
+        self.assertEqual(code, 0, err)
+        stored = self.read("123")
+        self.assertEqual(stored["status"], "pending")
+        self.assertEqual(stored["customMeta"], "keep")
+        self.assertEqual(stored["note"], "first note\nsecond note")
+        for ts_key in ("approvedAt", "claimedAt", "staleAt", "droppedAt"):
+            self.assertNotIn(ts_key, stored)
+
     def test_replace_overwrites_and_bumps_the_version(self) -> None:
         self.put(card("123"))
         self.desk_args("approve", "123")

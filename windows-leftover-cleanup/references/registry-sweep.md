@@ -13,8 +13,9 @@ $hives = @(
   'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall'
 )
 foreach ($hive in $hives) {
+  if (-not (Test-Path $hive)) { continue }
   Get-ChildItem $hive | ForEach-Object {
-    $p = Get-ItemProperty $_.PSPath
+    $p = Get-ItemProperty -LiteralPath $_.PSPath
     if ($p.InstallLocation -like 'D:*' -or $p.InstallSource -like 'D:*' -or $p.UninstallString -like '*D:\*' -or $p.DisplayIcon -like '*D:\*') {
       [pscustomobject]@{ Key = $_.PSChildName; Name = $p.DisplayName; Location = $p.InstallLocation; Uninstall = $p.UninstallString }
     }
@@ -52,6 +53,9 @@ function Scan-Hive([Microsoft.Win32.RegistryKey]$key, [string]$path, [System.Col
         foreach ($item in $value) {
           if ($item -match $rx) { $list.Add("$path`t$name`t$item") }
         }
+      } elseif ($value -is [byte[]] -and $value.Length -gt 0) {
+        $u16 = [System.Text.Encoding]::Unicode.GetString($value)
+        if ($u16 -match $rx) { $list.Add("$path`t$name`t[binary-utf16-hit]") }
       }
     } catch {}
   }
@@ -69,7 +73,7 @@ $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey([Microsoft.Win32.RegistryH
 Scan-Hive $machine 'HKLM' $hits; $machine.Close()
 ```
 
-`reg query <hive> /f "D:\" /s /d` gives a faster substring pass, but it cannot see values whose data is binary or whose *name* is the path. Use both.
+`reg query <hive> /f D:\ /s /d` (unquoted — avoid trailing `\"`) gives a faster substring pass, but it cannot see values whose data is binary or whose *name* is the path. Use both.
 
 ## 4. Firewall rules
 
@@ -88,11 +92,12 @@ Take a full-policy restore point first with `netsh advfirewall export <path>.wfw
 ## 5. Services, drivers, and first-boot registrations
 
 ```powershell
-Get-CimInstance Win32_Service | Where-Object { $_.PathName -like '*D:\*' }
-sc.exe delete <service>
+Get-CimInstance Win32_Service      | Where-Object { $_.PathName -like '*D:\*' } | Select-Object Name,State,StartMode,PathName
+Get-CimInstance Win32_SystemDriver | Where-Object { $_.PathName -like '*D:\*' } | Select-Object Name,State,StartMode,PathName
+sc.exe delete <service-or-driver>
 ```
 
-A stopped kernel driver with a missing binary is safe to delete as a service. Also check `HKLM\SYSTEM\Setup\FirstBoot\Services\<name>` — pending first-boot service registrations for drivers that will never exist, and `Get-ScheduledTask` actions whose `Execute` or `Arguments` point at the dead root.
+A stopped service or kernel driver (`Win32_SystemDriver`) with a missing binary is safe to delete with `sc.exe delete`. Also check `HKLM\SYSTEM\Setup\FirstBoot\Services\<name>` — pending first-boot service registrations for drivers that will never exist, and `Get-ScheduledTask` actions whose `Execute` or `Arguments` point at the dead root.
 
 ## 6. File associations and App Paths
 
@@ -142,8 +147,8 @@ Repeat the format in the backup folder's restore note; the user must be able to 
 ```powershell
 reg import .\<backup>.reg
 netsh advfirewall import .\firewall-policy.wfw
-Copy-Item .\libraryfolders.vdf "C:\Program Files (x86)\Steam\config\libraryfolders.vdf" -Force
-Copy-Item .\libraryfolders.vdf "C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf" -Force
+Copy-Item .\config-libraryfolders.vdf "<SteamPath>\config\libraryfolders.vdf" -Force
+Copy-Item .\steamapps-libraryfolders.vdf "<SteamPath>\steamapps\libraryfolders.vdf" -Force
 ```
 
 For an uninstalled MSI component, the registry import alone does not restore files: record in the note that the component returns when the owning app is reinstalled.

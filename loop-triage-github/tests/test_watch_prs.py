@@ -217,6 +217,73 @@ class WatchPrsTest(unittest.TestCase):
         _, lines = self.run_once()
         self.assertEqual(lines, [])
 
+    def test_ci_done_reemits_on_rerun_and_never_labels_all_skipped_green(self) -> None:
+        self.watch()
+        self.install(self.base_routes())
+        self.run_once()
+
+        # All-skipped runs emit 'skipped', never 'green'
+        self.install(
+            self.base_routes(
+                **{f"repos/acme/app/commits/{HEAD}/check-runs": runs(("build", "skipped"), ("e2e", "skipped"))}
+            )
+        )
+        _, lines = self.run_once()
+        self.assertEqual(lines, [f"CI_DONE acme/app#1 head={HEAD[:9]} skipped"])
+
+        # Same head rerun with a failing then passing check run re-emits CI_DONE
+        self.install(
+            self.base_routes(
+                **{
+                    f"repos/acme/app/commits/{HEAD}/check-runs": {
+                        "check_runs": [{"id": 10, "name": "build", "status": "completed", "conclusion": "failure"}]
+                    }
+                }
+            )
+        )
+        _, red_lines = self.run_once()
+        self.assertEqual(red_lines, [f"CI_DONE acme/app#1 head={HEAD[:9]} red build"])
+
+        self.install(
+            self.base_routes(
+                **{
+                    f"repos/acme/app/commits/{HEAD}/check-runs": {
+                        "check_runs": [{"id": 11, "name": "build", "status": "completed", "conclusion": "success"}]
+                    }
+                }
+            )
+        )
+        _, green_lines = self.run_once()
+        self.assertEqual(green_lines, [f"CI_DONE acme/app#1 head={HEAD[:9]} green"])
+
+    def test_foreign_commit_paginates_past_100_commits_and_fails_closed_if_truncated(self) -> None:
+        self.watch()
+        page1 = commits(*[(OWNER, f"aaa{i:06d}") for i in range(100)])
+        page2 = commits(("intruder", "deadbeef999"))
+        routes = self.base_routes(**{PR: {**pr_payload(), "commits": 101}})
+
+        class PagedGh(FakeGh):
+            def __call__(self, argv: list[str]) -> Result:
+                self.calls.append(list(argv))
+                if argv[:2] == ["api", "user"]:
+                    return Result(0, self.login)
+                path = argv[1] if len(argv) > 1 else ""
+                if f"{PR}/commits" in path:
+                    if "page=2" in path:
+                        return Result(0, json.dumps(page2))
+                    return Result(0, json.dumps(page1))
+                return super().__call__(argv)
+
+        watch_prs.RUNNER = PagedGh(routes)
+        _, lines = self.run_once()
+        self.assertEqual(lines, ["FOREIGN_COMMIT acme/app#1 deadbeef9 by intruder"])
+
+        # Declared commit count > fetched commits fails closed with WATCH_ERROR
+        self.install(self.base_routes(**{PR: {**pr_payload(), "commits": 150}}))
+        _, err_lines = self.run_once()
+        self.assertEqual(len(err_lines), 1)
+        self.assertIn("incomplete commit list", err_lines[0])
+
     def test_coderabbit_status_is_a_separate_event(self) -> None:
         """CodeRabbit reports a commit status, not a check run."""
         self.watch()

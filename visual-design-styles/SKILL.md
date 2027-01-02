@@ -46,7 +46,7 @@ Execute every step in order; do not skip reading the chosen style's reference to
    - **Done when**: Implementation compiles/renders cleanly with zero placeholder text and zero leaked internal hostnames/IPs/paths (for public assets).
 
 4. **Visual Proof Before Delivery**
-   - Render real screenshots of the output (for frontend: desktop + mobile viewports; for video: 5 preview keyframes via `--preview-only` before full encode + final `thumbnail.png`; for PPT: rendered slide PNGs).
+   - Render real screenshots of the output (for frontend: desktop + mobile viewports; for video: 5 preview keyframes at `8%, 30%, 55%, 76%, 94%` before full encode + final `thumbnail.png`; for PPT: rendered slide PNGs).
    - Inspect every rendered image directly with your vision/file-read tool to confirm: zero clipping, zero text overlap, crisp font rendering (including CJK when present), authentic fidelity to the chosen style's palette/chrome, and clean contrast. Fix and re-render any defect before finishing.
    - **Done when**: Every rendered frame/viewport/slide has been visually inspected and passed.
 

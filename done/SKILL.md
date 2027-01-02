@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Done
 
-Take the current task to an observable merged state. Manual invocation is explicit authorization to commit, push, create or edit a PR/MR, merge it, and mutate directly related issues. It does not authorize force-pushes, protection bypasses, unrelated edits, or other external writes.
+Take the current task to an observable merged state. Manual invocation is explicit authorization to commit, push, create or edit a PR/MR (including marking an existing draft PR/MR ready for review), merge it, and mutate directly related issues. It does not authorize force-pushes, protection bypasses, unrelated edits, or other external writes.
 
 Treat user arguments as optional scope, issue context, or merge-method preferences. Otherwise infer scope from the current conversation and repository evidence.
 
@@ -32,7 +32,7 @@ Treat user arguments as optional scope, issue context, or merge-method preferenc
 
    Completion criterion: record one evidence-backed outcome: closing link, related link, newly created issue, or deliberate skip.
 
-5. **Create or update the PR/MR.** Reuse the open PR/MR for the branch when one exists; otherwise create a ready-for-review PR/MR targeting `DEFAULT_BRANCH`. Derive the title and body from the actual commits and diff. Include a concise summary, verification evidence, the chosen issue relationship, and any known residual risks.
+5. **Create or update the PR/MR.** Reuse the open PR/MR for the branch when one exists — and if it is a draft PR/MR (for example created via `$draft`), mark it ready for review (`gh pr ready` / `glab mr update --ready`). Otherwise create a ready-for-review PR/MR targeting `DEFAULT_BRANCH`. Derive the title and body from the actual commits and diff. Include a concise summary, verification evidence, the chosen issue relationship, and any known residual risks.
 
    Completion criterion: one non-draft PR/MR represents the remote branch and its description matches the delivered change.
 
@@ -44,9 +44,9 @@ Treat user arguments as optional scope, issue context, or merge-method preferenc
 
    Completion criterion: the forge reports the PR/MR merged and every touched issue has the intended final state.
 
-8. **Refresh the local default-branch worktree.** Use `git worktree list --porcelain` to find the worktree already on `refs/heads/$DEFAULT_BRANCH`. If none exists and the current worktree is clean after the merge, switch the current worktree to `$DEFAULT_BRANCH`. Run `git pull --ff-only` in the selected worktree. Preserve any unrelated dirty state and report it if it blocks the fast-forward.
+8. **Refresh the local default-branch worktree.** Use `git worktree list --porcelain` to find the worktree already on `refs/heads/$DEFAULT_BRANCH`. If none exists and the current worktree is clean after the merge, switch the current worktree to `$DEFAULT_BRANCH`. Run `git pull --ff-only` in the selected worktree. If no default-branch worktree exists and unrelated dirty edits block switching branches, preserve those edits untouched, fast-forward the local ref (`git fetch <remote> $DEFAULT_BRANCH:$DEFAULT_BRANCH`), and report the dirty-checkout blocker explicitly.
 
-   Completion criterion: the local `DEFAULT_BRANCH` worktree is identified, its HEAD matches the latest remote `DEFAULT_BRANCH`, and the merged change is reachable from it.
+   Completion criterion: the local `DEFAULT_BRANCH` worktree (or local `$DEFAULT_BRANCH` ref when dirty unrelated edits block switching) matches the latest remote `DEFAULT_BRANCH` and reaches the merged change, with any dirty-state blocker reported.
 
 ## Final Report
 

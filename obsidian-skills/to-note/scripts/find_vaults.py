@@ -57,8 +57,10 @@ def registries(home: Path | None = None, env: Mapping[str, str] | None = None) -
     """Obsidian's own vault list on macOS, Windows, Linux, Flatpak, and Snap."""
     base_home = home if home is not None else Path.home()
     environ = env if env is not None else os.environ
-    appdata = Path(environ.get("APPDATA") or (base_home / "AppData" / "Roaming"))
-    config = Path(environ.get("XDG_CONFIG_HOME") or (base_home / ".config"))
+    appdata_raw = (environ.get("APPDATA") or "").strip()
+    config_raw = (environ.get("XDG_CONFIG_HOME") or "").strip()
+    appdata = Path(appdata_raw) if appdata_raw else (base_home / "AppData" / "Roaming")
+    config = Path(config_raw) if config_raw else (base_home / ".config")
     return [
         base_home / "Library" / "Application Support" / "obsidian" / "obsidian.json",
         appdata / "obsidian" / "obsidian.json",

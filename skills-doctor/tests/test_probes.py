@@ -255,6 +255,35 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(check.status, "denied")
         self.assertIn("--request-timeout=2s", recorder.calls[0])
 
+        # kubectl auth can-i exit 1 with 'no - <reason>' must be denied without leaking raw reason
+        check_reason, _ = self.run_probe(
+            "kube-read", Result(1, stdout="no - RBAC: secret-policy-name\n"), args=args
+        )
+        self.assertEqual(check_reason.status, "denied")
+        self.assertIn("kubernetes-rbac-denied: get pods", check_reason.reason)
+        self.assertNotIn("secret-policy-name", check_reason.reason)
+
+        # Verified kube checks display the exact RBAC actions checked
+        ok_read, _ = self.run_probe("kube-read", *[Result(0, "yes\n")] * 3, args=args)
+        self.assertEqual(ok_read.status, "verified")
+        self.assertIn("get pods", ok_read.reason)
+        self.assertIn("list deployments.apps", ok_read.reason)
+        self.assertIn("get pods --subresource=log", ok_read.reason)
+
+    def test_gitlab_pins_gitlab_host_env_and_non_auth_numbers_are_not_denied(self):
+        with patch.dict(os.environ, GITLAB_HOST="wrong.invalid"):
+            check, recorder = self.gitlab(
+                response({}),
+                response({"active": True, "revoked": False, "user_id": 1, "scopes": ["api"]}),
+            )
+        self.assertEqual(check.status, "verified")
+        self.assertEqual(recorder.envs[1].get("GITLAB_HOST"), "example.invalid")
+
+        # Unrelated port/line numbers containing 401/403 must not misclassify as denied
+        for msg in ("dial tcp 192.0.2.1:403: i/o timeout", "parse error at line 401: eof"):
+            check_err, _ = self.run_probe("lark-contact", Result(1, stderr=msg))
+            self.assertEqual(check_err.status, "unverified", msg)
+
     def test_local_and_manual_probes_need_no_live_selection(self):
         probe = Probes(self.root, options(), Recorder())
         self.assertEqual(probe.check("local").status, "verified")

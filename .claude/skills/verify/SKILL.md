@@ -123,7 +123,7 @@ just doctor      > "$ev/doctor.txt"      2> "$ev/doctor.err";      echo "doctor 
 just test-skills > "$ev/test-skills.txt" 2> "$ev/test-skills.err"; echo "test-skills exit=$?"
 ```
 
-`just check` covers the README map, frontmatter/link/personal-path audit, and the pure-Python fixture tests; `just test-skills` discovers and runs every published skill's unittest suite via `scripts/run-skill-tests` (failing if any suite runs 0 tests); `just check-all` runs `check`, `doctor`, and `test-skills` together. Assert exit `0` for each and capture the success lines.
+`just check` covers the README map, frontmatter/trigger/link/backtick-asset/orphan-asset/privacy/secret/UTF-8/LF/JSON/Python-syntax/test-coverage contracts (`scripts/check-skill-contracts`), and the pure-Python fixture tests; `just test-skills` discovers and runs every published skill's unittest suite via `scripts/run-skill-tests` (failing if any suite runs 0 tests); `just check-all` runs `check`, `doctor`, and `test-skills` together. Assert exit `0` for each and capture the success lines.
 
 ## Evidence
 

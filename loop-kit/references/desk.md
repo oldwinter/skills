@@ -114,7 +114,7 @@ the rest of the object back unchanged.
 ```
 python3 <kit-dir>/scripts/desk.py --state DIR <command> ...
   put --file FILE|- [--replace]          # one card object, or an array/JSONL of cards; refuses to
-                                         # overwrite a card in approved/sending/sent unless --replace
+                                         # overwrite a card in approved/sending/sent/dropped unless --replace
   list [--status pending,approved] [--json]
   show ID
   approve ID [--edited-file FILE] [--note TEXT]

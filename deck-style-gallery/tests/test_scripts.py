@@ -136,6 +136,26 @@ class VendorFontsTests(unittest.TestCase):
         render_src = (SCRIPTS / "render.cjs").read_text(encoding="utf-8")
         self.assertIn(f"const CJK_RE = /{vendor_fonts.CJK.pattern}/i;", render_src)
 
+    def test_vendor_supports_google_fonts_css_v1_pipe_syntax(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            slide_dir = Path(tmpdir) / "deck"
+            slide_dir.mkdir()
+            html = slide_dir / "v1.html"
+            html.write_text(
+                '<link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Inter:400,700|Noto+Sans+SC:400">\n',
+                encoding="utf-8",
+            )
+
+            def fake_fetch(url: str) -> bytes:
+                return SAMPLE_CSS.encode("utf-8") if "css2" in url else b"WOFF2"
+
+            with patch.object(vendor_fonts, "fetch", side_effect=fake_fetch):
+                self.assertTrue(vendor_fonts.vendor_html_file(html))
+            updated = html.read_text(encoding="utf-8")
+            self.assertIn('href="fonts/g-', updated)
+            self.assertIn("family=Noto+Sans+SC", updated)
+            self.assertNotIn("family=Inter", updated)
+
 
 class ContactSheetAndPptxTests(unittest.TestCase):
     def test_contact_sheet_layout_and_stubbed_pil(self) -> None:

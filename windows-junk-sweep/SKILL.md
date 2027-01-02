@@ -1,6 +1,6 @@
 ---
 name: windows-junk-sweep
-description: "Multi-slice parallel full-disk Windows junk sweep (大扫除): 4-bucket tiering (delete now / ask / compact / keep), WSL/Docker VHDX compaction, and manifest-gated reparse-safe deletion via bundled scripts/safe_delete.py. Do NOT use for read-only physical storage audits, shadow-storage/WinSxS diagnosis, or single-directory cleanup — use windows-storage-audit instead."
+description: "Use when running a multi-slice parallel full-disk Windows junk sweep (大扫除), 4-bucket tiering (delete now / ask / compact / keep), WSL/Docker VHDX compaction, or manifest-gated reparse-safe deletion via bundled scripts/safe_delete.py. Do NOT use for read-only physical storage audits, shadow-storage/WinSxS diagnosis, or single-directory cleanup — use windows-storage-audit instead."
 ---
 
 # Windows junk sweep
@@ -27,7 +27,7 @@ The deliverable is a number the user can act on, in four buckets:
 
 Report bytes per bucket, not a single "reclaimable" figure. A single figure invites the user to approve a bucket they would have refused.
 
-## Partition, do not excludes
+## Partition, do not exclude
 
 The allocation scanner rejects overlapping roots and any root under a reparse point. Build a **disjoint, explicit** root list covering the whole volume:
 
@@ -64,10 +64,10 @@ Merge every slice's findings into one list keyed on the case-normalised absolute
 
 Never delete from worker JSON directly. Build an explicit manifest and block it on rules:
 
-- expand `{a,b,c}` alternations and `*` globs into concrete paths — **a brace group with no comma keeps its braces** (it is a literal directory name, e.g. `DeepSeek Harness.new-{GUID}`)
+- expand `{a,b,c}` alternations and `*` globs into concrete paths — **a brace group with no comma keeps its braces** (it is a literal directory name, e.g. `MyApp.new-{GUID}`)
 - drop a path nested inside another kept path; keep the parent only
-- block any path that is an ancestor of a keep/ask/compact candidate — deleting `Roaming\Devin` because its cache subfolder qualified also deletes `Devin\cli`
-- block the application you are running from (`%LOCALAPPDATA%\hermes`, the agent's own install): deleting its `node_modules` mid-session ends the session
+- block any path that is an ancestor of a keep/ask/compact candidate — deleting `AppData\Roaming\<VendorApp>` because its cache subfolder qualified also deletes `<VendorApp>\cli`
+- block the application or agent harness you are running from (e.g., `%LOCALAPPDATA%\<current-harness>`): deleting its `node_modules` mid-session ends the session
 - block exact critical roots (`C:\`, `C:\Windows`, `C:\Program Files`, `C:\Users`, `C:\Users\<user>`, `C:\ProgramData`)
 - block anything missing or containing a placeholder like `<version>` — workers sometimes emit prose instead of paths
 
@@ -78,7 +78,7 @@ Print the blocked list with reasons. Expect workers to hand you aggregate rows w
 `shutil.rmtree` walks into junctions and deletes the target's contents. Always execute approved delete manifests with the bundled [`scripts/safe_delete.py`](scripts/safe_delete.py). **Never** hand-write a bespoke `shutil.rmtree` call or custom recursive deleter when executing a delete manifest.
 
 ```powershell
-python scripts/safe_delete.py delete-manifest.json delete-receipt.json
+& $auditPython "$skillRoot\scripts\safe_delete.py" "$auditRoot\delete-manifest.json" "$auditRoot\delete-receipt.json"
 ```
 
 - **Input manifest format**: a JSON array of objects, `[{"path": "C:\\...", "note": "why"}, ...]`.
@@ -101,7 +101,9 @@ wsl.exe -d <distro> -u root -- df -h /
 
 A 195 GiB `ext4.vhdx` whose guest reports 194 GiB used has nothing to reclaim. `fstrim` on a nearly-full filesystem returns a large "trimmed" number that means nothing — it reports free blocks, and the file only shrinks when the guest holds far less than the file's size.
 
-Order for WSL: `fstrim -av` inside the guest → `wsl --shutdown` → `wsl --manage <distro> --set-sparse true`. The sparse conversion does not shrink the file immediately; it makes future guest deletions shrink it.
+One-time compaction for existing WSL slack: `fstrim -av` inside the guest → `wsl --shutdown` → elevated `Optimize-VHD -Path <ext4.vhdx> -Mode Full` (Hyper-V) or `diskpart` `compact vdisk`.
+
+Ongoing automatic reclamation (optional — requires explicit user consent because modern WSL 2 warns sparse VHD support carries a data-corruption risk): `wsl --shutdown` → `wsl --manage <distro> --set-sparse true --allow-unsafe`. Sparse mode does not shrink existing slack immediately; it makes future guest deletions shrink the file.
 
 `--set-sparse` fails with `WSL_E_DISTRO_NOT_STOPPED` when anything restarts the distro between the shutdown and the call — Docker Desktop relaunches its distro within seconds. Stop the app first, or expect to retry.
 

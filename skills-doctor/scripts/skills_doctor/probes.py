@@ -117,7 +117,12 @@ def hostname(value) -> str | None:
 def _is_auth_denial_text(text: str) -> bool:
     if not text:
         return False
-    if re.search(r"\b(401|403|AccessDenied|Unauthorized|Forbidden)\b", text, re.I):
+    if re.search(
+        r"(?:^|(?:http(?:/[\d.]+)?|status(?:\s+code)?)\s*[:=]?\s*)(?:401|403)\b"
+        r"|\b(?:AccessDenied|Unauthorized|Forbidden)\b",
+        text,
+        re.I | re.M,
+    ):
         return True
     try:
         envelope = json.loads(text)
@@ -164,6 +169,8 @@ class Probes:
         if self.config.aws_profile:
             for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN"):
                 self.env.pop(key, None)
+        if self.config.gitlab_host:
+            self.env["GITLAB_HOST"] = self.config.gitlab_host
 
     def command(self, *argv: str) -> Result:
         key = tuple(argv)
@@ -333,13 +340,18 @@ class Probes:
                 "auth", "can-i", verb, resource, *flags,
             )
             answer = result.stdout.strip()
-            if answer == "no":
+            first_line = answer.splitlines()[0].strip() if answer else ""
+            if first_line == "no" or first_line.startswith("no - ") or first_line.startswith("no "):
                 return Check("denied", "kubernetes-rbac-denied: " + " ".join((verb, resource, *flags)))
             if result.code:
                 err_check = failed(result)
                 if err_check.status == "denied":
                     return err_check
                 return Check("unverified", "kubernetes-authorization-check-inconclusive")
-            if answer != "yes":
+            if first_line != "yes":
                 return Check("unverified", "kubernetes-authorization-check-inconclusive")
-        return Check("verified", "listed-rbac-actions-allowed; admission-and-execution-approval-separate")
+        checked = ", ".join(" ".join(action) for action in checks)
+        return Check(
+            "verified",
+            f"listed-rbac-actions-allowed ({checked}); admission-and-execution-approval-separate",
+        )

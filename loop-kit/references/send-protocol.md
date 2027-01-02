@@ -67,7 +67,11 @@ tests, worktrees) needs no approval.
 
 Start each tick by listing cards in `approved` and `sending`. A card still in
 `sending` means a previous tick died mid-send: report it, never resend it. Cards
-whose `kind` belongs to another loop are that loop's business; skip them.
+owned by another loop are that loop's business; skip them (`kind: "social"`
+belongs to `loop-watch-social`; `kind: "pr"` with `number: 0` and a local
+`fix.branch` such as `lessons-*` / `cleanup-*` belongs to `loop-nightly-review`;
+thread-numbered `kind` `issue` or `pr` with `number > 0` belongs to
+`loop-triage-github`).
 
 For each other approved card:
 
@@ -144,7 +148,8 @@ approval, and nothing here touches the network.
 One card per outbound action. Write a tick's cards in one `put`. Card ids are
 stable: the thread number, or `<number>-2`, `<number>-3` for a follow-up after a
 card was already sent. A newer draft for the same thread replaces a `pending` or
-`stale` card; a card in `approved`, `sending` or `sent` is never overwritten.
+`stale` card; a card in `approved`, `sending`, `sent`, or `dropped` is never
+overwritten without `--replace`.
 
 The card carries the exact text to post in `draft`, what the maintainer must
 decide in `decision`, and what was run and not run in `fix`. `edited` and `note`

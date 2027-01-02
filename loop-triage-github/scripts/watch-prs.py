@@ -62,6 +62,7 @@ not be read, 2 bad configuration, interval, or no state directory could be resol
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -70,6 +71,9 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+MAX_COMMIT_PAGES = 25
+GREEN_CONCLUSIONS = frozenset({"success"})
 
 _KIT_SCRIPTS = Path(__file__).resolve().parents[2] / "loop-kit" / "scripts"
 if _KIT_SCRIPTS.is_dir() and str(_KIT_SCRIPTS) not in sys.path:
@@ -230,15 +234,26 @@ def check(
     head_obj = pr.get("head")
     head = (head_obj.get("sha") if isinstance(head_obj, dict) else None) or ""
     has_foreign_commit = False
-    commits_payload = _expect_list(
-        gh_json(f"repos/{repo}/pulls/{number}/commits?per_page=100"),
-        f"pulls/{number}/commits",
-    )
+    commits_payload: list[dict[str, Any]] = []
+    for page in range(1, MAX_COMMIT_PAGES + 1):
+        batch = _expect_list(
+            gh_json(f"repos/{repo}/pulls/{number}/commits?per_page=100&page={page}"),
+            f"pulls/{number}/commits",
+        )
+        for commit in batch:
+            if not isinstance(commit, dict):
+                raise GhError(
+                    f"pulls/{number}/commits: expected commit object, got {type(commit).__name__}"
+                )
+            commits_payload.append(commit)
+        if len(batch) < 100:
+            break
+    declared_commits = pr.get("commits")
+    if isinstance(declared_commits, int) and declared_commits > len(commits_payload):
+        raise GhError(
+            f"pulls/{number}/commits: incomplete commit list ({len(commits_payload)} < {declared_commits})"
+        )
     for commit in commits_payload:
-        if not isinstance(commit, dict):
-            raise GhError(
-                f"pulls/{number}/commits: expected commit object, got {type(commit).__name__}"
-            )
         sha = str(commit.get("sha") or "")
         author_obj = commit.get("author")
         # Trust boundary: verify ownership strictly by GitHub API login, never by git author text.
@@ -280,14 +295,29 @@ def check(
                     f"commits/{head[:9]}/check-runs: expected check_run object, got {type(run).__name__}"
                 )
             runs.append(run)
-        if runs and all(r.get("status") == "completed" for r in runs) and f"ci:{head}" not in done:
-            done.add(f"ci:{head}")
-            failing = sorted(r.get("name") or "?" for r in runs if r.get("conclusion") in RED)
-            skipped = sorted(r.get("name") or "?" for r in runs if r.get("conclusion") == "skipped")
-            result = "red " + ",".join(failing) if failing else "green"
-            extra = f" skipped={','.join(skipped)}" if skipped else ""
-            if not first:
-                emit(f"CI_DONE {key} head={head[:9]} {result}{extra}")
+        if runs and all(r.get("status") == "completed" for r in runs):
+            snapshot = sorted(
+                (str(r.get("id") or ""), str(r.get("name") or ""), str(r.get("conclusion") or ""))
+                for r in runs
+            )
+            sig = hashlib.sha256(json.dumps(snapshot).encode("utf-8")).hexdigest()[:12]
+            ci_key = f"ci:{head}:{sig}"
+            if ci_key not in done:
+                done.add(ci_key)
+                failing = sorted(r.get("name") or "?" for r in runs if r.get("conclusion") in RED)
+                skipped = sorted(r.get("name") or "?" for r in runs if r.get("conclusion") == "skipped")
+                passed = any(r.get("conclusion") in GREEN_CONCLUSIONS for r in runs)
+                if failing:
+                    result = "red " + ",".join(failing)
+                elif passed:
+                    result = "green"
+                elif len(skipped) == len(runs):
+                    result = "skipped"
+                else:
+                    result = "neutral"
+                extra = f" skipped={','.join(skipped)}" if skipped and result != "skipped" else ""
+                if not first:
+                    emit(f"CI_DONE {key} head={head[:9]} {result}{extra}")
 
         status_obj = _expect_dict(
             gh_json(f"repos/{repo}/commits/{head}/status"),
@@ -315,30 +345,16 @@ def check(
                 description = _one_line(status.get("description"), limit=80)
                 emit(f"CODERABBIT_DONE {key} head={head[:9]} {status.get('state')}: {description}")
 
-    items = [
-        ("REVIEW", r)
-        for r in _expect_list(
-            gh_json(f"repos/{repo}/pulls/{number}/reviews?per_page=100"),
-            f"pulls/{number}/reviews",
-        )
-        if isinstance(r, dict)
-    ]
-    items += [
-        ("REVIEW_COMMENT", c)
-        for c in _expect_list(
-            gh_json(f"repos/{repo}/pulls/{number}/comments?per_page=100"),
-            f"pulls/{number}/comments",
-        )
-        if isinstance(c, dict)
-    ]
-    items += [
-        ("COMMENT", c)
-        for c in _expect_list(
-            gh_json(f"repos/{repo}/issues/{number}/comments?per_page=100"),
-            f"issues/{number}/comments",
-        )
-        if isinstance(c, dict)
-    ]
+    items: list[tuple[str, dict[str, Any]]] = []
+    for kind, endpoint, label in (
+        ("REVIEW", f"repos/{repo}/pulls/{number}/reviews?per_page=100", f"pulls/{number}/reviews"),
+        ("REVIEW_COMMENT", f"repos/{repo}/pulls/{number}/comments?per_page=100", f"pulls/{number}/comments"),
+        ("COMMENT", f"repos/{repo}/issues/{number}/comments?per_page=100", f"issues/{number}/comments"),
+    ):
+        for entry in _expect_list(gh_json(endpoint), label):
+            if not isinstance(entry, dict):
+                raise GhError(f"{label}: expected object, got {type(entry).__name__}")
+            items.append((kind, entry))
     for kind, item in items:
         item_id = f"{kind}:{item.get('id')}"
         if item_id in ids:

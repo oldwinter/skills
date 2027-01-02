@@ -46,8 +46,8 @@ A moved or upgraded install with a live owner is not a leftover: re-point it, or
 
 ## Scan mechanics that decide success
 
-- Search whole hives directly. `reg query <key> /f "D:\" /s /d` is a substring match, so anchor on the root (`D:\SteamLibrary`) and judge each value. In PowerShell backslashes are literal: `"D:\\"` searches for two backslashes and finds nothing.
-- Walk hives with a recursive .NET key scan when you need the value's full path and kind. Some records are `REG_BINARY` keyed by path (Compatibility Assistant); others use the path as the value *name* (MuiCache, FeatureUsage). A string-only scan misses the binary ones.
+- Search whole hives directly. `reg query <key> /f D:\ /s /d` (avoid a trailing `\"` inside quotes such as `"D:\"`, which Windows argument parsing treats as an escaped quote) is a substring match, so anchor on the root (`"D:\SteamLibrary"`) and judge each value. In PowerShell string literals and `-like`, backslashes are literal (`"D:\\"` searches for two backslashes), whereas `-match` uses regex where backslashes must be escaped (`D:\\`).
+- Walk hives with a recursive .NET key scan when you need the value's full path and kind. Some records are `REG_BINARY` keyed by path in the value *name* (Compatibility Assistant) or contain UTF-16LE paths in binary data; others use the path as the value *name* (MuiCache, FeatureUsage). A string-data-only scan misses them.
 - Check both registry views. `HKLM\SOFTWARE\...` and its `WOW6432Node` mirror answer separately; a key deleted in one view still answers from the other.
 - Windows PowerShell 5.1 reads `.ps1` files as ANSI, so a script holding CJK key names mangles them on the way into an elevated child process. Pass such scripts as `-EncodedCommand` (UTF-16LE base64).
 - Elevation: `Start-Process -Verb RunAs` prompts by default. With `ConsentPromptBehaviorAdmin` at 0 on an admin account it elevates silently; otherwise ask the user to approve the UAC dialog instead of assuming the work ran.

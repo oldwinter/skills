@@ -34,10 +34,10 @@ def run(*args: str) -> subprocess.CompletedProcess[str]:
 
 class CountWordsTests(unittest.TestCase):
     def test_mixed_chinese_accented_latin_and_contractions(self) -> None:
-        stats = count_words.count_text("你好世界 café naïve don't well-known 42\n第二行")
+        stats = count_words.count_text("你好世界 café naïve pīnyīn Dvořák don't well-known 42\n第二行")
         self.assertEqual(stats["cjk_chars"], 7)
-        self.assertEqual(stats["latin_words"], 5)
-        self.assertEqual(stats["count"], 12)
+        self.assertEqual(stats["latin_words"], 7)
+        self.assertEqual(stats["count"], 14)
         self.assertEqual(stats["lines"], 2)
 
     def test_directory_total_skip_dirs_exclude_and_dedup(self) -> None:
@@ -76,13 +76,21 @@ class CountWordsTests(unittest.TestCase):
             self.assertEqual(code_inc, 0)
             self.assertEqual(json.loads(buf_inc.getvalue())["total"]["files"], 4)
 
-            # --exclude supports relative POSIX paths, leading ./, and Windows backslashes
+            # --exclude supports relative POSIX paths, leading ./, directory names, and Windows backslashes
             (root / "sub").mkdir()
             (root / "sub" / "draft.md").write_text("草稿", encoding="utf-8")
+            (root / "scratch").mkdir()
+            (root / "scratch" / "idea.md").write_text("点子", encoding="utf-8")
             buf_rel = io.StringIO()
             with contextlib.redirect_stdout(buf_rel):
                 code_rel = count_words.main(
-                    ["--json", "--exclude", "./notes.md", "--exclude", r"sub\.\draft.md", str(root)]
+                    [
+                        "--json",
+                        "--exclude", "./notes.md",
+                        "--exclude", r"sub\.\draft.md",
+                        "--exclude", "scratch/",
+                        str(root),
+                    ]
                 )
             self.assertEqual(code_rel, 0)
             self.assertEqual(json.loads(buf_rel.getvalue())["total"]["files"], 2)

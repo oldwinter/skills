@@ -108,19 +108,25 @@ class ComposeComparisonTests(unittest.TestCase):
             self.assertEqual(res_mp4.returncode, 0, res_mp4.stderr)
             self.assertTrue(mp4_out.parent.is_dir())
 
-            # video composes side-by-side filter with escaped colon/quote labels
+            # video composes side-by-side filter with special-char labels via textfile + expansion=none
             vid_out = tmp / "panels" / "compare.mp4"
             res_vid = run_script(
                 "video",
                 str(tmp / "before.webm"),
                 str(tmp / "after.webm"),
                 str(vid_out),
-                "400",
-                "BEFORE: old",
+                "375",
+                "BEFORE: user's 50%, a",
                 "AFTER: new",
             )
             self.assertEqual(res_vid.returncode, 0, res_vid.stderr)
             self.assertTrue(vid_out.parent.is_dir())
+
+            # invalid pane_width is rejected with exit 2
+            self.assertEqual(
+                run_script("image", str(tmp / "a.png"), str(tmp / "b.png"), str(tmp / "out.png"), "abc").returncode,
+                2,
+            )
 
             # image composes side-by-side single frame
             img_out = tmp / "panels" / "panel.png"
@@ -153,7 +159,8 @@ class ComposeComparisonTests(unittest.TestCase):
             self.assertIn("libx264", calls)
             self.assertIn("hstack=inputs=2:shortest=0[v]", calls)
             self.assertIn("-frames:v 1", calls)
-            self.assertIn("scale=400:-2:flags=lanczos,", calls)
+            # Odd pane width 375 must round up to even 376 for yuv420p compatibility
+            self.assertIn("scale=376:-2:flags=lanczos,", calls)
             self.assertIn("scale=trunc(iw/2)*2:trunc(ih/2)*2,", calls)
 
             # When ffmpeg lacks drawtext, image/video omit drawtext and warn cleanly
@@ -173,6 +180,8 @@ class ComposeComparisonTests(unittest.TestCase):
             self.assertNotIn("drawtext=", log_file.read_text(encoding="utf-8"))
             if "drawtext=" in calls:
                 self.assertIn("fontfile='", calls)
+                self.assertIn("textfile='", calls)
+                self.assertIn("expansion=none", calls)
                 self.assertIn("omitting header text labels", res_no_dt.stderr)
 
             # Missing ffmpeg exits 1 with clear error message
@@ -180,6 +189,54 @@ class ComposeComparisonTests(unittest.TestCase):
             res_missing = run_script("mp4", "a.webm", "b.mp4", custom_env=minimal_env)
             self.assertEqual(res_missing.returncode, 1)
             self.assertIn("Missing required command: ffmpeg", res_missing.stderr)
+
+    @unittest.skipUnless(
+        os.name == "posix" and BASH is not None and shutil.which("ffmpeg") and shutil.which("ffprobe"),
+        "requires real POSIX ffmpeg and ffprobe",
+    )
+    def test_real_ffmpeg_handles_mismatched_heights_odd_pane_width_and_special_labels(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="visual-change-proof-real-") as tmpdir:
+            tmp = Path(tmpdir)
+            before_png = tmp / "before.png"
+            after_png = tmp / "after.png"
+            before_mp4 = tmp / "before.mp4"
+            after_mp4 = tmp / "after.mp4"
+
+            for args in (
+                ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=red:s=375x400:d=0.1", "-frames:v", "1", str(before_png)],
+                ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=blue:s=375x520:d=0.1", "-frames:v", "1", str(after_png)],
+                ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=red:s=376x400:d=0.3:r=10", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(before_mp4)],
+                ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=blue:s=376x520:d=0.3:r=10", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(after_mp4)],
+            ):
+                res = subprocess.run(args, capture_output=True, text=True, check=False)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+            panel_png = tmp / "panel.png"
+            res_img = subprocess.run(
+                [BASH, str(SCRIPT), "image", str(before_png), str(after_png), str(panel_png), "375", "BEFORE: user's 50%, a", "AFTER: ok"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_img.returncode, 0, res_img.stderr)
+            self.assertTrue(panel_png.is_file() and panel_png.stat().st_size > 0)
+
+            comp_mp4 = tmp / "compare.mp4"
+            res_vid = subprocess.run(
+                [BASH, str(SCRIPT), "video", str(before_mp4), str(after_mp4), str(comp_mp4), "375", "BEFORE: user's 50%, a", "AFTER: ok"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_vid.returncode, 0, res_vid.stderr)
+            res_verify = subprocess.run(
+                [BASH, str(SCRIPT), "verify", str(comp_mp4)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(res_verify.returncode, 0, res_verify.stderr)
+            self.assertIn("OK:", res_verify.stdout)
 
 
 if __name__ == "__main__":

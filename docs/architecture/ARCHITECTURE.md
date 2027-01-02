@@ -29,9 +29,9 @@ flowchart TD
     VERIFY[".claude/skills/verify/"]
   end
 
-  subgraph PubSkills["Published Skills Layer (21 skills — independently installable)"]
-    MDONLY["10 Standalone Markdown-only skills\n(done, add-just-doctor, agent-harness-repair,\nchange-evidence, oldwinter-mode, orch-claude-pi-codex,\ntdd-pstack, teach-pstack, windows-leftover-cleanup, vault-moc)"]
-    STANDALONE["7 Standalone script-bearing skills\n(skills-doctor, agent-autoresearch, ci-speed,\nlongform-fiction, deck-style-gallery,\ncanvas-atlas, to-note)"]
+  subgraph PubSkills["Published Skills Layer (31 skills — see README.md for live catalog)"]
+    MDONLY["16 Standalone Markdown-only skills\n(done, draft, add-just-doctor, agent-harness-repair,\nchange-evidence, nas-archive, oldwinter-mode,\norca-repo-consolidate, orch-claude-pi-codex, swarm-cast,\ntdd-pstack, teach-pstack, visual-design-styles,\nwindows-leftover-cleanup, worktree-cleanup, vault-moc)"]
+    STANDALONE["11 Standalone script-bearing skills\n(skills-doctor, agent-autoresearch, ci-speed,\ndisk-cleanup, longform-fiction, deck-style-gallery,\nvisual-change-proof, windows-junk-sweep,\nwindows-storage-audit, canvas-atlas, to-note)"]
     LOOPBUNDLE["Loop Suite (4 skills installed together)\nloop-kit (loop_common.py) ← loop-triage-github / loop-watch-social / loop-nightly-review"]
   end
 
@@ -72,7 +72,7 @@ flowchart TD
 - **Documentation & Skill Specs**: Markdown (`.md`), strict single-line YAML frontmatter, `agents/openai.yaml` (flat YAML subset with strict unquoted booleans).
 - **Repo Tooling & Skill CLIs**: Python 3 (`>= 3.9` repo scripts; stdlib only), Just (`justfile`), GitHub Actions (`.github/workflows/ci.yml` on `ubuntu-latest` + `windows-latest`, all actions SHA-pinned).
 - **Specialized Skill Runtime**: Node.js CommonJS (`deck-style-gallery/scripts/render.cjs`, optional `playwright-core`), optional Pillow & `python-pptx` (`deck-style-gallery/scripts/{contact_sheet,build_pptx}.py`).
-- **Testing**: Python `unittest` across all 9 script-bearing skill suites (dynamically discovered by `scripts/run-skill-tests`) + pure-Python fixture test suites in `scripts/test-*` (zero bash dependency).
+- **Testing**: Python `unittest` across all 13 script-bearing skill suites (dynamically discovered by `scripts/run-skill-tests`) + pure-Python fixture test suites in `scripts/test-*` (zero bash dependency).
 
 ## 5. Governance Convergence Summary
 

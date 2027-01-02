@@ -106,6 +106,16 @@ class PidAliveAndLockTest(unittest.TestCase):
                 self.assertEqual(lock_path.read_text(encoding="utf-8").strip(), str(os.getpid()))
             self.assertFalse(lock_path.exists())
 
+            # Fresh takeover gate held by another contender refuses duplicate eviction
+            lock_path.write_text("2147483647", encoding="utf-8")
+            gate_path = Path(tmp) / "lock.takeover"
+            gate_path.write_text("", encoding="utf-8")
+            with self.assertRaises(autoresearch.ARError):
+                with autoresearch.Lock(lock_path):
+                    pass
+            self.assertTrue(lock_path.exists())
+            gate_path.unlink()
+
 
 class NormPathTest(unittest.TestCase):
     def test_norm_path_collapses_traversal_and_blocks_escape(self) -> None:

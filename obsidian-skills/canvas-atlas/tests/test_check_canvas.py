@@ -60,11 +60,14 @@ class CanvasCheckTests(unittest.TestCase):
             ("navigation-cycle", {"text": "[[check.canvas|Return]]"}, True),
             ("code-span-wikilink-ignored", {"text": "Use `[[not-a-file]]` in prose"}, True),
             ("fenced-wikilink-ignored", {"text": "```cpp\n[[nodiscard]] int f();\n```"}, True),
+            ("indented-closing-fence-does-not-leak-wikilink", {"text": "```md\n    ```\n[[not-a-real-link]]\n```"}, True),
             ("inline-triple-backtick-does-not-hide-broken-link", {"text": "```code``` inline\n[[missing.canvas]]"}, False),
             ("bracket-in-wikilink-alias-caught", {"text": "[[missing.canvas|See [1] more]]"}, False),
             ("invalid-subpath", {"type": "file", "file": "check.canvas", "subpath": "no-hash"}, False),
+            ("bare-hash-subpath", {"type": "file", "file": "check.canvas", "subpath": "#"}, False),
             ("group-node", {"type": "group", "color": "#2f6b55"}, True),
             ("link-node", {"type": "link", "url": "https://example.com"}, True),
+            ("link-node-empty-url", {"type": "link", "url": "   "}, False),
             ("link-node-missing-url", {"type": "link"}, False),
         ):
             data = copy.deepcopy(BASE)
@@ -113,7 +116,7 @@ class CanvasCheckTests(unittest.TestCase):
 
             parent = copy.deepcopy(BASE)
             parent["nodes"][0].update(type="file", file="maps/child.canvas")
-            parent["nodes"][1]["text"] = "See [[ notes/v1.2#Details | Release ]]"
+            parent["nodes"][1]["text"] = "See [[ notes/v1.2#Details | Release ]] and | [[notes/v1.2.md\\|Table]] |"
             child = copy.deepcopy(BASE)
             child["nodes"][0]["text"] = "[[maps/parent.canvas|Return]]"
             (root / "maps" / "parent.canvas").write_text(json.dumps(parent), encoding="utf-8")
@@ -122,7 +125,14 @@ class CanvasCheckTests(unittest.TestCase):
             report = check_canvas.validate_canvases(root, [Path("maps/parent.canvas")])
             self.assertTrue(report["valid"], report)
             self.assertEqual(report["canvases"], 2)
-            self.assertEqual(report["references"], 3)
+            self.assertEqual(report["references"], 4)
+
+            # File nodes must include the exact .md extension (no implicit .md fallback)
+            no_ext = copy.deepcopy(BASE)
+            no_ext["nodes"][0].update(type="file", file="notes/v1.2")
+            (root / "maps" / "no-ext.canvas").write_text(json.dumps(no_ext), encoding="utf-8")
+            no_ext_report = check_canvas.validate_canvases(root, [Path("maps/no-ext.canvas")])
+            self.assertFalse(no_ext_report["valid"], no_ext_report)
 
             # Multi-hop embedding cycle: parent embeds child, child embeds parent
             child["nodes"][0].update(type="file", file="maps/parent.canvas")
