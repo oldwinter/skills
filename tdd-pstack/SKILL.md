@@ -1,6 +1,6 @@
 ---
 name: tdd-pstack
-description: "TDD bug fix: write the failing regression test before the fix. Use only when the user explicitly asks for TDD or a failing/regression test, or when a bug has an obvious cheap local test target; use the full tdd workflow for feature TDD. Skip when the test path is unclear, expensive, integration-heavy, or not requested."
+description: "TDD bug fix: write the failing regression test before the fix. Use when the user asks for TDD or a failing/regression test, or when fixing a bug with an obvious cheap local test target (use an external full tdd workflow for feature TDD). Skip when the test path is unclear, expensive, or integration-heavy."
 ---
 
 # TDD Bug Fix

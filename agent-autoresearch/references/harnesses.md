@@ -59,7 +59,7 @@ Every worker starts with a fresh context, orients from `status` and `program.md`
 | `codex` | `codex exec --dangerously-bypass-approvals-and-sandbox -` |
 | `pi` | `pi -p` |
 
-`--model M` adds the preset's model flag. For any other CLI, pass a shell template with `--agent-cmd`. The prompt goes to stdin unless the template contains `{prompt}` (the prompt as one quoted argument) or `{prompt_file}` (its path). Check the CLI's own `--help` for its non-interactive and auto-approve flags, for example `--agent-cmd 'gemini --yolo -p {prompt}'`.
+`--model M` adds the preset's model flag. For any other CLI, pass a shell template with `--agent-cmd`. The prompt goes to stdin unless the template contains `{prompt}` (POSIX only — rejected on Windows; use `{prompt_file}` or stdin on Windows) or `{prompt_file}` (its path). Check the CLI's own `--help` for its non-interactive and auto-approve flags, for example `--agent-cmd 'gemini --yolo -p {prompt_file}'`.
 
 Run a relay in the background and stop it cleanly:
 
@@ -93,4 +93,4 @@ Each worktree gets its own `.autoresearch/`. Compare their best results, then ca
 
 ## Hooks
 
-Executables named `after` or `before` (any extension, such as `after.sh`) in `.autoresearch/hooks/` run after every trial with a JSON payload on stdin. `after` gets the trial entry; `before` gets the next run number and the last entry; both get a session summary (goal, metric, direction, baseline, best, run count). Their stdout, up to 4 KB, is printed under the trial verdict, so it reaches the agent in any harness. Uses include notifications on a new best, tagging winning commits, external search for the next idea, or a nudge after repeated failures. Hooks time out after 30 seconds.
+Executables named `after` or `before` (any executable extension on POSIX, or `.sh`/`.ps1`/`.bat`/`.cmd`/`.exe` on Windows, such as `after.sh`) in `.autoresearch/hooks/` run after every trial with a JSON payload on stdin. `after` gets the trial entry; `before` gets the next run number and the last entry; both get a session summary (goal, metric, direction, baseline, best, run count). Their stdout, up to 4 KB, is printed under the trial verdict, so it reaches the agent in any harness. Uses include notifications on a new best, tagging winning commits, external search for the next idea, or a nudge after repeated failures. Hooks time out after 30 seconds.

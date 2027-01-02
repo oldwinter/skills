@@ -58,7 +58,7 @@ python3 .claude/skills/loop-kit/scripts/loopkit.py doctor
 
 - **agent-harness-repair** — 诊断并修复本机 coding-agent CLI/harness 安装：自更新、npm/pnpm 鉴权、hook、PATH、MCP、配置解析。
 - **skills-doctor** — 诊断 skill 执行所需的工具、身份、权限与运行时依赖；默认离线扫描，支持明确授权的只读探测，方便把工作流交给同事。
-- **change-evidence** — 给 UI/UX 和前端改动录屏取证，覆盖复现、改后行为和验收。
+- **change-evidence** — 为非视觉交互、无障碍或行为类 bug 复现做轻量单路录屏或无头/CI trace 取证（不需要改前/改后并排视觉对比时使用；常规 UI/布局/视觉对比走 `visual-change-proof`）。
 - **visual-change-proof** — 对 UI/UX、Web 与桌面/移动端视觉改动做改前/改后多视口真实渲染取证，输出并排对比图与 H.264 MP4 录屏；附 `scripts/compose-comparison.sh`。
 - **visual-design-styles** — 11 套去 AI 味的精选视觉设计体系（Porcelain Editorial、Raycast、Linear、Terminal Grid TUI、Notion、Swiss Bold、Blueprint、Health Report、Lab Notes、Stepflow、Calm Green），含精确色板、字体、签名元素与前端/视频/PPT 落地手册。
 - **ci-speed** — 审计 CI 的 queue/setup/work 三段耗时，再按数据削掉最大的一段：runner 与 job 图、更快的 lint/typecheck、测试分片、cache 预热、只跑受影响范围；附 `scripts/ci_audit.py`。
@@ -75,7 +75,7 @@ python3 .claude/skills/loop-kit/scripts/loopkit.py doctor
 - **canvas-atlas** — 把代码仓库、笔记或研究材料整理成可逐层阅读的 Obsidian Canvas 知识地图。
 - **to-note** — 把内容存成 Obsidian 库里的 Markdown 笔记。
 - **vault-moc** — 在已有 Obsidian 库中生成或刷新 MOC 索引笔记，用真实 wikilink/backlink 取证。
-- **orch-claude-pi-codex** — Claude 做架构设计与总指挥，多个 pi worker 并行实现，codex 独立 review，Claude 收口汇总；适用于多文件改动、需要独立审查的并行实现。
+- **orch-claude-pi-codex** — 固定四段 Orca 编排流水线（Claude 架构设计 → 多个 pi worker 并行实现 → codex 独立审查 → Claude 收口汇总）；仅在显式 `/orch-claude-pi-codex` 或明确指定该流水线时使用（其他多模型/多家族编排选角走 `swarm-cast`）。
 - **swarm-cast** — 按 harness 能力与模型家族为多角色任务选角并通过 Orca 编排执行，保证单一产物单一写手与跨家族独立评审。
 
 ### 手动引用（只在显式 `/name` 或 `$name` 时触发）
@@ -87,7 +87,7 @@ python3 .claude/skills/loop-kit/scripts/loopkit.py doctor
 - **add-just-doctor** — 给仓库加 `just doctor`，检查本地 env 文件和它依赖的服务。
 - **agent-autoresearch** — 与 harness 无关的 autoresearch 循环：改、量、留或回退、记录。
 - **loop-kit** — 维护循环的公共底座：写 `.loop/config.json`、生成 `LESSONS.md` 与验收规则模板、接线 `AGENTS.md`，带 Reply Desk（对外动作的人工审批闸门）、`doctor` 自检和 tick 锁。装 loop 套装的第一个入口。
-- **loop-triage-github** — GitHub 维护循环的一拍：只读自己的 PR，先复现、先写会失败的测试再修，跟到 CI/评审/合并，所有对外动作先落 Reply Desk 等批准；附事件监听脚本 `watch-prs.py`。
+- **loop-triage-github** — GitHub 维护循环的一拍：只读自己的 PR，先复现、先写会失败的测试再修，跟到 CI/评审/合并，所有对外动作先落 Reply Desk 等批准；附事件监听脚本 `scripts/watch-prs.py`。
 - **loop-watch-social** — 社区反馈循环的一拍：X/Discord/Reddit 先收集，用小模型过滤后再进主会话，修复真正上线后才回帖；对外回复同样走 Reply Desk。
 - **loop-nightly-review** — 复盘循环的一拍：每晚看合并进 main 的提交，把踩过的坑写进 `LESSONS.md`，同一教训在 3 个不同日子出现就升级成硬规则，并顺手开一次清理 PR。
 

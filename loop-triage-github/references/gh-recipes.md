@@ -31,13 +31,13 @@ python3 -c "import datetime as d;print((d.datetime.now(d.timezone.utc)-d.timedel
 
 ## Reading a thread
 
-**`gh issue view` and `gh pr view` fail on the deprecated Projects-classic field** on
+**Plain `gh issue view` and `gh pr view` (without `--json`) fail on the deprecated Projects-classic field** on
 repositories that still carry one, with an error about a project card, and no useful output.
-Read the REST resource instead and select the fields with `--jq`:
+Read the REST resource instead (or pass explicit `--json <fields>`) and select the fields with `--jq`:
 
 ```bash
 gh api repos/R/issues/N --jq '{title,body,state,user:.user.login,comments_url}'
-gh api repos/R/issues/N/comments --jq '.[] | {author:.user.login,at:.created_at,body}'
+gh api 'repos/R/issues/N/comments?per_page=100' --jq '.[] | {author:.user.login,at:.created_at,body}'
 gh api repos/R/pulls/N --jq '{title,body,state,merged,head:.head.sha,author:.user.login}'
 ```
 
@@ -94,10 +94,10 @@ else's comment is listed in the report and not read further.
 gh run view --job JOB_ID --repo R --log-failed
 ```
 
-**Commit authors on a PR** (the trust check that stops work on a foreign commit):
+**Commit authors on a PR** (the trust check that stops work on a foreign commit; use `--paginate` on PRs with >100 commits):
 
 ```bash
-gh api repos/R/pulls/N/commits --jq '.[].author.login'
+gh api --paginate 'repos/R/pulls/N/commits?per_page=100' --jq '.[].author.login'
 ```
 
 ## Writing, and why the API is used instead of the CLI

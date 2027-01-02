@@ -1,6 +1,6 @@
 ---
 name: change-evidence
-description: "Capture lightweight single-path screen-recording or headless/CI trace evidence for non-visual interaction, accessibility, or behavioral bug reproductions where side-by-side before/after comparison panels are not needed (or when explicitly invoked). Do NOT use for general UI/UX, styling, layout, or PR before/after visual comparisons — use visual-change-proof instead."
+description: "Use when capturing lightweight single-path screen-recording or headless/CI trace evidence for non-visual interaction, accessibility, or behavioral bug reproductions where side-by-side before/after comparison panels are not needed. Do NOT use for general UI/UX, styling, layout, or PR before/after visual comparisons — use visual-change-proof instead."
 ---
 
 # Change Evidence
@@ -32,4 +32,4 @@ If a display, recorder, permission, or usable acceptance surface is unavailable,
 
 ## Evidence quality
 
-Keep each recording scoped to the changed point, include enough context to identify the page or test, and show the acceptance state rather than an idle desktop. Record every affected viewport or device class when the change is responsive or platform-specific. When recording fails, report the failure and its cause instead of substituting screenshots or an assertion. For headless or CI-only surfaces, capture the run's own video or trace artifact; when the run produces none, report that blocker instead of substituting screenshots.
+Keep each recording scoped to the changed point, include enough context to identify the page or test, and show the acceptance state rather than an idle desktop. Record every affected platform or surface when the bug reproduction is platform-specific. When recording fails, report the failure and its cause instead of substituting screenshots or an assertion. For headless or CI-only surfaces, capture the run's own video or trace artifact; when the run produces none, report that blocker instead of substituting screenshots.

@@ -1,6 +1,6 @@
 ---
 name: vault-moc
-description: Build or refresh Markdown MOC (map of content) index notes inside an existing Obsidian vault, including topic maps that connect an existing set of notes, dated summary maps such as yearly or project-span overviews, and deeper indexes under a hub note. Finds the vault by its .obsidian folder, reads the vault's own placement, frontmatter and linking rules, inventories candidate notes with their real wikilinks and backlinks as evidence, then writes the MOC with a dated scope line and source-note links. Use for /vault-moc, make a MOC for X, map out what I have on X, index these notes, create the 2026 summary note, or refresh this MOC. Not for saving one note (to-note), Canvas maps (canvas-atlas), or editing Obsidian syntax (obsidian-markdown).
+description: Build or refresh Markdown MOC (map of content) index notes inside an existing Obsidian vault, including topic maps that connect an existing set of notes, dated summary maps such as yearly or project-span overviews, and deeper indexes under a hub note. Finds the vault by its .obsidian folder, reads the vault's own placement, frontmatter and linking rules, inventories candidate notes with their real wikilinks and backlinks as evidence, then writes the MOC with a dated scope line and source-note links. Use for /vault-moc, make a MOC for X, map out what I have on X, index these notes, create a yearly summary note, or refresh this MOC. Not for saving one note (to-note), Canvas maps (canvas-atlas), or editing Obsidian syntax (obsidian-markdown).
 ---
 
 # Vault MOC
@@ -49,7 +49,7 @@ Done when all of these hold:
 
 5. **Write or refresh.** Copy the frontmatter style of two or three existing notes in the target folder; when the vault has no convention, use `created` and optional `tags`. Open with a scope line:
 
-   `Scope: <topic> — covers notes through <YYYY-MM-DD>; inventory cutoff <YYYY-MM-DD>`
+   `Scope: <topic> — covers <YYYY-MM-DD> to <YYYY-MM-DD> (or through <YYYY-MM-DD> when open-started); inventory cutoff <YYYY-MM-DD>`
 
    Keep the title as the reader's question or the topic name. Under each heading, place a wikilink per note plus one line saying why it belongs; link aliases when the note title differs from the reader-facing name. Close with a short Gaps section for terms that had no note yet, written as candidate note titles, not as links. Refresh an existing MOC with the smallest edit that adds new notes and updates the scope line, preserving hand-written sections, ordering, and callouts.
 
@@ -74,7 +74,7 @@ Done when all of these hold:
 ## Checkpoints
 
 - 🔴 CHECKPOINT before overwriting an existing note, when the target path is ambiguous, or before creating more than one MOC.
-- 🔴 CHECKPOINT before deleting, moving, or renaming anything. Default is to leave the existing note structure untouched; a confirmed delete or move needs a recorded rollback path.
+- 🔴 CHECKPOINT before deleting, moving, or renaming any target MOC note. Non-MOC source notes are never deleted, moved, or renamed; even an explicitly requested MOC move/delete needs a recorded rollback path.
 - 🔴 CHECKPOINT before exceeding the default three-MOC cap, with the reason for each extra note.
 
 ## Counter-examples and blacklist
@@ -93,4 +93,4 @@ Done when all of these hold:
 - Backlinks are the strongest evidence for inclusion; order by how many paths reach the note, then by recency.
 - Keep each entry to one line; the note itself carries the detail.
 - MOC titles usually stay stable across refreshes, so inbound links keep resolving; record renamed MOCs in the report.
-- Runtime-neutral: use whatever file search, read, and write tools the current harness offers; no Obsidian CLI or plugin is required for v1.
+- Runtime-neutral: use whatever file search, read, and write tools the current harness offers; no Obsidian CLI or plugin is required.

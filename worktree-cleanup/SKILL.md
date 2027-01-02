@@ -5,13 +5,13 @@ description: Audit and clean unused Git or Orca worktrees while protecting activ
 
 # Clean unused worktrees
 
-Remove only the evidenced, authorized subset. A GUI count is not a disk inventory or proof of inactivity. On Linux, use the `disk-cleanup` skill for allocation reporting; on macOS or Windows, use a platform-appropriate audit workflow (such as `windows-storage-audit` or `windows-junk-sweep` on Windows, or native `df`/`du`/`diskutil` on macOS) while keeping the same manifest contract (`disk-cleanup`'s `references/manifest.md`).
+Remove only the evidenced, authorized subset. A GUI count is not a disk inventory or proof of inactivity. On Linux, use the `disk-cleanup` skill for allocation reporting; on macOS or Windows, use a platform-appropriate audit workflow (`windows-storage-audit` on Windows, or native `df`/`du`/`diskutil` on macOS) while recording the same manifest fields per candidate (exact path, measured size, ownership/use evidence, and exclusive category: `used` / `unique` / `unknown` / `disposable` / `new`).
 
 ## Reconcile three inventories
 
 Collect real directories, Git registrations and runtime workspaces separately. Discover repository locations rather than assuming paths from old Orca configuration remain valid. Read Git worktree records with NUL delimiters where supported.
 
-For Orca, load the installed `orca-cli` skill and its version-matched guide. Resolve its executable once. Bare `orca` may be a Linux screen reader. Keep new skills outside versioned plugin caches.
+For Orca, load the installed `orca-cli` skill and its version-matched guide. Resolve its executable once. Bare `orca` may be a Linux screen reader.
 
 Collect runtime selection, pinned sessions, live agents, terminals and parent or child workspace relationships. Independently check OS process references. Inactive sidebar state does not rule out a shell, test server or compute job. Sleeping, detached and PPID 1 are not permission to kill a process. See [process evidence](references/process-evidence.md).
 

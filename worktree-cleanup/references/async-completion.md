@@ -1,6 +1,6 @@
 # Wait for the removal lifecycle, then verify the batch
 
-Some Orca versions acknowledge removal with `removing:true`. Later jobs can delete a merged branch after the directory and Git registration have disappeared. Do not copy the old one-run executor as a general deletion tool.
+Some Orca versions acknowledge removal with `removing:true`. Later background jobs can delete a merged branch after the directory and Git registration have disappeared. Never repurpose a one-off batch script as a general deletion tool.
 
 1. Before any manager removal, snapshot original branch tips and relevant reflog commits. Preserve needed commits under unique run-specific refs outside per-worktree storage. Verify the objects and backup refs, and retain relevant reflog evidence.
 2. Issue the removal once through the resolved, version-matched manager. Record its exact response. Do not run hooks unless requested.
@@ -10,4 +10,4 @@ Some Orca versions acknowledge removal with `removing:true`. Later jobs can dele
 
 Git removal, branch preservation and archive verification are independent outcomes. A final verification failure does not authorize another deletion attempt, a broader prune or a forced branch overwrite.
 
-The 2026-10-29 cleanup observed five delayed branch deletions and restored them from pre-created protected refs. This is evidence for the lifecycle gate, not a reusable target count or a universal Orca contract.
+Delayed branch deletions can occur asynchronously after worktree removal; pre-created protected refs let you verify and restore missing branch tips deterministically. Treat this as a lifecycle verification gate, not a fixed branch-count assumption.

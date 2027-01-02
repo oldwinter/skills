@@ -90,7 +90,7 @@ If approval is unavailable, stop at a dry-run report and mark the repair blocked
 
 - Print secret names and presence only. Never echo tokens, cookies, API keys, session files, or the full contents of an auth or credential file.
 - Keep repairs read-only first, one layer per round, and in place rather than blind uninstalls (see section 5 for approval-gated actions and mandatory backups).
-- Use placeholders in every published command: `<harness>`, `<harness-home>`, `<install-prefix>`, `<config-file>`, `<log-path>`. Never hardcode a device path, username, or hostname.
+- When escalating externally or posting to a public issue, sanitize commands and logs with placeholders (`<harness>`, `<harness-home>`, `<install-prefix>`, `<config-file>`, `<log-path>`) instead of device paths, usernames, or hostnames.
 - Evidence over claims: a repair is unproven until the real failing command is rerun.
 
 ## 7. Apply And Verify

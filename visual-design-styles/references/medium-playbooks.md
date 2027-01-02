@@ -44,14 +44,14 @@ Concrete production rules for applying any of the 11 visual styles across Fronte
 ## 3. PPT & Slide Decks (16:9 Presentation Exports)
 
 ### Authoring Workflow
-- **Highest visual fidelity path**: Design each slide as a crisp `1920×1080` HTML canvas rendered via Playwright Chromium (discovered automatically via Playwright or system PATH) at `device_scale_factor=2` → **4K `3840×2160` PNG slides**, then assemble into a standard 16:9 `.pptx` (`13.333 × 7.5 in`) via `python-pptx` (each slide image full-bleed) — OR generate native editable `python-pptx` shapes/text using the exact hex/font tokens from [`style-catalog.md`](style-catalog.md) when downstream manual text editing in PowerPoint/Keynote is explicitly requested.
+- **Highest visual fidelity path**: Design each slide as a crisp `1920×1080` HTML canvas rendered via Playwright Chromium (discovered automatically via Playwright or system PATH) at `device_scale_factor=2` → **4K `3840×2160` PNG slides**, then assemble into a standard 16:9 `.pptx` (`13.333 × 7.5 in`) via `python-pptx` (each slide image full-bleed) — OR generate native editable `python-pptx` shapes/text using the exact hex/font tokens from [`porcelain-style.md`](porcelain-style.md) / [`style-catalog.md`](style-catalog.md) when downstream manual text editing in PowerPoint/Keynote is explicitly requested.
 - **Slide Density Discipline**:
   - One clear thesis per slide; title states the conclusion, not a generic label ("3.25-bit beats 5.51-bit on 24GB", not "Quantization Results").
   - Preserve generous whitespace (`>= 48px` outer margin at 1080p) and consistent running header/footer chrome across all slides in a deck.
   - Pair each slide's visual layout to its information shape: comparison table (`Notion` / `Porcelain Editorial` / `Linear`), proportional bar/scale chart (`Swiss Bold` / `Porcelain Editorial` / `Blueprint`), step diagram (`Stepflow`), timeline (`Calm Green`), diagnostic audit (`Health Report`), editorial proof + quote (`Lab Notes`).
 
 ### Verification Gate
-- Visually inspect every exported slide PNG (`read_file`) to confirm clean typography, aligned grids, zero overflow, and crisp contrast before delivering the `.pptx` or PDF.
+- Visually inspect every exported slide PNG using your vision/file-read tool to confirm clean typography, aligned grids, zero overflow, and crisp contrast before delivering the `.pptx` or PDF.
 
 ---
 

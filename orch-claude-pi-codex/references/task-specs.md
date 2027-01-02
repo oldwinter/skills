@@ -35,7 +35,7 @@ Change: <exact files and behavior>. Own only <files>. Leave <other units' files>
 
 Constraints: <style, compatibility, dependencies, scope>.
 
-Evidence of done: <verification command> passes; <files> exist; report the command output and every file you changed. A non-zero exit from <verification command> means this task failed.
+Evidence of done: <verification command> passes; <files> exist; commit your changes on your branch if running in a `new-child` worktree; report the command output and every file you changed. A non-zero exit from <verification command> means this task failed.
 ```
 
 ## codex reviewer
@@ -43,7 +43,7 @@ Evidence of done: <verification command> passes; <files> exist; report the comma
 ```text
 You are the independent reviewer for <goal>. You did not write this code.
 
-See: <diff command or review worktree path>. The acceptance criteria are in <brief path>.
+See: <diff command or review worktree path>. The acceptance criteria are in <absolute brief path>.
 
 Check: <review focus>. For each finding, give severity, file:line, and a concrete failure scenario. Run <verification commands> yourself.
 
@@ -65,8 +65,8 @@ Fix only these. Re-run <verification command>. Report the diff and the command o
 
 When units used `new-child`, the coordinator must give codex one place to read.
 
-1. Ask each pi worker to commit its changes on its branch, or to write a patch file with `git diff` plus untracked files.
-2. Create a review branch from the base commit and cherry-pick each unit's commit. For patch files, apply them in order.
-3. Start codex in the review worktree and name the diff command, for example `git diff <base>..HEAD`.
+1. Require each `new-child` pi worker to commit its changes (including any new untracked files) on its child branch.
+2. Create a review branch from the base commit and cherry-pick each unit's commit(s) in order.
+3. Start codex in the review worktree and name the diff command, for example `git diff <base>..HEAD`, passing the absolute path to `brief.md`.
 
 When units used `current`, review the coordinator's worktree directly and name the same diff command.

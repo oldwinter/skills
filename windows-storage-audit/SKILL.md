@@ -1,11 +1,11 @@
 ---
 name: windows-storage-audit
-description: "Read-only deep Windows physical storage audits, volume/shadow-storage/WinSxS diagnosis, hardlink-accurate space budgets, cleanup feasibility, or targeted single-root cleanup with before/after evidence. For multi-slice parallel full-disk junk sweeps (大扫除), 4-bucket tiering, or WSL/Docker VHDX compaction, use windows-junk-sweep instead."
+description: "Use when running deep Windows physical storage audits, volume/shadow-storage/WinSxS diagnosis, hardlink-accurate space budgets, cleanup feasibility, or explicitly authorized targeted single-root cleanup with before/after evidence. For multi-slice parallel full-disk junk sweeps (大扫除), 4-bucket tiering, or WSL/Docker VHDX compaction, use windows-junk-sweep instead."
 ---
 
 # Windows storage audit and cleanup
 
-Read-only deep Windows physical storage audits, volume/shadow-storage/WinSxS diagnosis, hardlink-accurate space budgets, cleanup feasibility, and targeted single-root cleanup using Windows APIs and native PowerShell. Preserve the user's retained apps, games, documents, development state, and recovery requirements across turns.
+Deep read-only Windows physical storage audits, volume/shadow-storage/WinSxS diagnosis, hardlink-accurate space budgets, cleanup feasibility, and (when explicitly authorized) targeted single-root cleanup using Windows APIs and native PowerShell. Preserve the user's retained apps, games, documents, development state, and recovery requirements across turns.
 
 For multi-slice parallel full-disk junk sweeps (大扫除), 4-bucket tiering (`delete now / ask / compact / keep`), or WSL/Docker VHDX compaction, use `windows-junk-sweep` instead.
 
@@ -47,7 +47,7 @@ Classify candidates by owner and consequence, not directory names:
 | Repository, worktree, local database, conversation history | Check ownership and unsynced work; preserve until specifically included |
 | Windows component store, restore points, pagefile, installer database | Use the specific Windows procedure; never treat the containing directory as disposable |
 
-Respect the retained-game constraint. Game resource packages are not duplicate junk because their names or sizes resemble each other. A launcher's supported resource manager may remove optional content, but count only the amount it reports for the user's chosen configuration.
+Respect user-retained games and applications. Game resource packages are not duplicate junk because their names or sizes resemble each other. A launcher's supported resource manager may remove optional content, but count only the amount it reports for the user's chosen configuration.
 
 ## Finish
 

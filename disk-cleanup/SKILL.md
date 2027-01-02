@@ -1,13 +1,13 @@
 ---
 name: disk-cleanup
-description: "Linux-only system-disk usage inspection (requires /proc/self/mountinfo, GNU du, and GNU df), directory-share reporting, and explicitly scoped cleanup or NAS archiving. Use for Linux disk-full triage, large home directories, caches, and temp files. Not for macOS (use a macOS APFS-aware audit workflow such as macos-storage-audit or native df/du/diskutil) or Windows (use windows-storage-audit or windows-junk-sweep)."
+description: "Linux-only system-disk usage inspection (requires /proc/self/mountinfo, GNU du, and GNU df), directory-share reporting, and explicitly scoped cleanup or NAS archiving. Use for Linux disk-full triage, large home directories, caches, and temp files. Not for macOS (use native APFS-aware df/du/diskutil) or Windows (use windows-storage-audit or windows-junk-sweep)."
 ---
 
 # Clean a Linux system disk
 
 Linux-only workflow (requires Linux `/proc/self/mountinfo`, GNU `du`, and GNU `df`). Produce a current allocation report, an actionable candidate list, and verified outcomes. Diagnose first. A request to inspect usage or create a skill does not authorize deletion.
 
-**Other operating systems**: do not run this skill on macOS or Windows (`scripts/scan.py` fails closed with exit code `2` on non-Linux hosts). On macOS, use a macOS APFS-aware audit workflow (e.g., `macos-storage-audit` or native `df`/`du`/`diskutil`); on Windows, use `windows-storage-audit` or `windows-junk-sweep`.
+**Other operating systems**: do not run this skill on macOS or Windows (`scripts/scan.py` fails closed with exit code `2` on non-Linux hosts). On macOS, use native APFS-aware `df`/`du`/`diskutil`; on Windows, use `windows-storage-audit` or `windows-junk-sweep`.
 
 ## Scan once, then drill down
 

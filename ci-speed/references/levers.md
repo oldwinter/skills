@@ -65,7 +65,7 @@ Derived from cutting a 40-minute PR pipeline to 2 minutes and trimming self-host
 **Signal.** Setup takes 20–120s per job, or cold spikes hit 300s+.
 
 **Do.**
-- Audit every job's trace (`scripts/ci_audit.py --forge gitlab` or GitHub Actions mode).
+- Audit every job's trace (`python3 <skill-dir>/scripts/ci_audit.py --forge gitlab` or GitHub Actions mode).
 - Verify cached paths match the *actual* installer and toolchain: `UV_CACHE_DIR` (not only `PIP_CACHE_DIR`), `GOCACHE` alongside `GOMODCACHE`, `.mypy_cache`, and OS package archives (`APT_CACHE_DIR` with stamp-checked offline `dpkg -i` fallback).
 - On self-hosted runners with per-slot local caches (`concurrent-0..N`), allow long/primary jobs (`pull-push`) to populate caches across slots instead of restricting `push` to one short job.
 - Rank package mirrors (`apk`, `apt`, `pip`, `npm`) by latency from the runner network, and set tight per-mirror network timeouts (20–30s instead of 300s) so throttled mirrors fail over fast.

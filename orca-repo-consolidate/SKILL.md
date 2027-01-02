@@ -5,11 +5,11 @@ description: "Inventory and consolidate GitLab/GitHub repos across Orca-managed 
 
 # Orca repo consolidate
 
-Consolidate the **fleet**: every machine gets one root folder (`all-code-in-<host>`) holding
+Consolidate repositories across a **fleet** (POSIX hosts: macOS and Linux): every machine gets one chosen root folder (for example `~/code` or `all-code-in-<host>`) holding
 all repos flat, strays moved in with symlink-backs, dups marked `*.stale-<date>` (never
 deleted in the same pass), remotes normalized per machine, and Orca project setups repaired
 to point at real paths. Invoke `orca-cli` first when Orca state is involved; this skill
-assumes it for CLI resolution and `skills get`.
+assumes it for CLI resolution and `skills get`. For deleting individual stale worktrees without reorganizing repo roots, use `worktree-cleanup` instead.
 
 Two rules guard every step: **verify before moving** (a "dup" is often a symlink or a
 worktree hub) and **destructive steps get confirmed** (deleting Orca setups, un-gitting a
@@ -36,7 +36,7 @@ orca worktree list --limit 10000 --json
 ## 2. Probe each machine
 
 Run a bounded audit per machine — local directly, remotes via `ssh <alias> 'sh -s <roots>'`
-with the script on stdin. BSD `find` has no `-maxdepth`; use shell globs at fixed depth.
+with the script on stdin. Using shell globs at fixed depth stays portable and avoids descending into deep dependency trees:
 
 ```sh
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/go/bin:$HOME/bin"  # non-interactive ssh PATH is minimal
@@ -47,7 +47,10 @@ for root in "$@"; do
       url=$(git -C "$d" remote get-url origin 2>/dev/null || echo "-none-")
       br=$(git -C "$d" branch --show-current 2>/dev/null)
       n=$(git -C "$d" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
-      echo "REPO $d | br=$br | changes=$n | $url"
+      echo "REPO $d | br=${br:-DETACHED} | changes=$n | $url"
+    elif [ -f "$d/HEAD" ] && [ -d "$d/objects" ] && [ "$(git -C "$d" rev-parse --is-bare-repository 2>/dev/null)" = "true" ]; then
+      url=$(git -C "$d" remote get-url origin 2>/dev/null || echo "-none-")
+      echo "BARE $d | $url"
     fi
   done
 done
@@ -58,7 +61,8 @@ Read the output as **state, not truth** — decode before judging:
 
 - `ls -la` every suspect: a "duplicate" that is a **symlink** into the root is already
   consolidated (same worktree list, same `.git` mtime).
-- `br=` empty usually means a **bare** repo — a legitimate worktree hub, not breakage.
+- `BARE` indicates a **bare** repo (legitimate worktree hub, not breakage); `br=DETACHED`
+  with `.git` present indicates a **detached HEAD** checkout, not a bare repo.
 - An **empty `.git` dir** makes `git -C` silently walk up to the parent repo — the dir then
   impersonates its parent (same branch/changes). Check `.git` is non-empty.
 - A dir that is itself a repo **and** holds nested repos is an umbrella/virtual monorepo:
@@ -71,7 +75,7 @@ accounts. Then propose the plan and wait for decisions on naming and dedupe poli
 
 ## 3. Move and mark
 
-Convention used for this fleet:
+Standard move with symlink-back:
 
 ```sh
 mv <repo> <root>/<name>
@@ -83,15 +87,18 @@ ln -s <root>/<name> <old-path>     # symlink-back at every vacated path
   `.git/worktrees/<name>/gitdir` → wt path). Moving a hub repo and symlinking its old path
   keeps both directions resolving with zero pointer edits. Verify with
   `git -C <moved> worktree list` and `git -C <linked-wt> status`.
-- Moving the **worktree dir itself** requires rewriting both files:
-  `echo "gitdir: <new-parent>/.git/worktrees/<n>" > <wt>/.git` and
-  `echo "<wt>/.git" > <parent>/.git/worktrees/<n>/gitdir`.
+- Moving a **worktree dir itself**: prefer native `git -C <parent> worktree move <old-wt> <new-wt>`
+  (or `git -C <parent> worktree repair <new-wt>` after a manual move). Only if repairing
+  pointers manually, update both files consistently:
+  `echo "gitdir: <parent>/.git/worktrees/<n>" > <new-wt>/.git` and
+  `echo "<new-wt>/.git" > <parent>/.git/worktrees/<n>/gitdir`.
 - **Dups**: same remote + same HEAD → likely one is a symlink (re-check). Same remote,
   different HEAD → real dup: move to `<name>.stale-<yyyymmdd>` as a sibling, never delete in
   the same pass. Name conflicts on move-in get `.stale` too; symlink the vacated path to the
   canonical copy.
-- `mv src/.worktrees dst/.worktrees` **nests** when dst already exists — iterate children
-  (`mv src/.worktrees/* dst/.worktrees/`) and rmdir the source.
+- `mv src/.worktrees dst/.worktrees` **nests** when `dst/.worktrees` already exists — move
+  entries one by one after verifying no destination collision (including dotfiles), then
+  `rmdir src/.worktrees`.
 
 ## 4. Un-git a folder (umbrella → plain dir)
 
@@ -107,7 +114,7 @@ ln -s <root>/<name> <old-path>     # symlink-back at every vacated path
   carries the right `IdentityFile`. Rewriting alias remotes to explicit URLs can silently
   drop the pinned key and break auth. Keep whichever style the machine already uses
   uniformly; convert only true outliers (`http://` → ssh, `git@github.com:` → https).
-- GitHub: match `gh auth status` Git-operations protocol (https on this fleet).
+- GitHub: match `gh auth status` Git-operations protocol (`https` or `ssh` as configured on that machine).
 
 ## 6. Repair Orca setups after moves
 
