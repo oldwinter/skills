@@ -330,6 +330,16 @@ class SafeDeleteExecutionTests(unittest.TestCase):
         if not self.make_dir_link(link_dir, protected):
             self.skipTest("Symlink/junction creation unavailable")
 
+        def _cleanup_link() -> None:
+            if not os.path.lexists(str(link_dir)):
+                return
+            try:
+                safe_delete._unlink_reparse(str(link_dir))
+            except OSError:
+                pass
+
+        self.addCleanup(_cleanup_link)
+
         via_link = link_dir / "sub"
         result, receipt = self.run_cli([{"path": str(via_link), "note": "must be refused"}])
         self.assertEqual(result.returncode, 0, result.stderr)
