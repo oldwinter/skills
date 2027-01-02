@@ -5,7 +5,7 @@ description: Audit and clean unused Git or Orca worktrees while protecting activ
 
 # Clean unused worktrees
 
-Remove only the evidenced, authorized subset. A GUI count is not a disk inventory or proof of inactivity. Use the `disk-cleanup` skill for allocation reporting and its manifest contract.
+Remove only the evidenced, authorized subset. A GUI count is not a disk inventory or proof of inactivity. On Linux, use the `disk-cleanup` skill for allocation reporting; on macOS or Windows, use a platform-appropriate audit workflow (such as `windows-storage-audit` or `windows-junk-sweep` on Windows, or native `df`/`du`/`diskutil` on macOS) while keeping the same manifest contract (`disk-cleanup`'s `references/manifest.md`).
 
 ## Reconcile three inventories
 

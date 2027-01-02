@@ -399,6 +399,23 @@ def main() -> int:
         expect_fail("invalid name", "invalid skill name", "bad_name")
 
         reset()
+        write_skill("bad--name", "bad--name", '"Consecutive hyphens rejected by skills CLI."')
+        expect_fail("consecutive hyphens in name", "invalid skill name", "bad--name")
+
+        reset()
+        write_skill("bad-", "bad-", '"Trailing hyphen rejected by skills CLI."')
+        expect_fail("trailing hyphen in name", "invalid skill name", "bad-")
+
+        long_name = "a" * 65
+        reset()
+        write_skill(long_name, long_name, '"Over 64 chars rejected by skills CLI."')
+        expect_fail("overlong skill name", "invalid skill name", long_name)
+
+        reset()
+        write_skill("a", "a", '"Single-char name allowed by skills CLI."')
+        expect_pass("single-char skill name")
+
+        reset()
         write_skill("demo", "demo", "x" * 1025)
         expect_fail("description over 1024", "description too long", "demo")
 
